@@ -507,13 +507,21 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
     };
   };
 
+  // Catégorie métier d'une activité (Paiements, Factures, ...).
+  // Les activités issues du journal d'audit sont stockées avec
+  // activityType = "OTHER" : c'est bien le titre / la description
+  // qui permettent de les rattacher à une catégorie, pas la colonne
+  // activityType (sinon la facturation disparaissait des filtres).
+  const getCategorie = (a: ActivityLog): string =>
+    categoriserActivite(a.title, a.description || "", a.activityType);
+
   const filteredActivities = activities.filter((a) => {
     const range = getDateRange();
     if (range) {
       if (a.activityDate < range.start || a.activityDate > range.end)
         return false;
     }
-    if (typeFilter !== "all" && a.activityType !== typeFilter) return false;
+    if (typeFilter !== "all" && getCategorie(a) !== typeFilter) return false;
     if (search) {
       const q = search.toLowerCase();
       return (
@@ -538,11 +546,7 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
 
   const statsByType: Record<string, number> = {};
   filteredActivitiesSansDoublons.forEach((a) => {
-    const cat = categoriserActivite(
-      a.title,
-      a.description || "",
-      a.activityType,
-    );
+    const cat = getCategorie(a);
     statsByType[cat] = (statsByType[cat] || 0) + 1;
   });
 

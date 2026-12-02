@@ -349,15 +349,39 @@ const EntryReceiptCopy: React.FC<EntryReceiptCopyProps> = ({
         )}
       </div>
 
-      {/* Signature */}
-      <div className="receipt-signature-row flex items-end justify-between px-4 mt-1.5">
+      {/* Signatures — identiques sur les deux exemplaires */}
+      <div className="receipt-signature-row flex items-start justify-between gap-4 px-4 mt-1.5">
+        {/* 1. Signature du locataire */}
         <div className="flex-1 min-w-0">
-          <UserSignatureBlock
-            userId={currentUser?.id}
-            label="Reçu par"
-            date={dateRecu}
-            cachetUrl={settings?.cachetUrl || undefined}
-          />
+          <div className="text-[9px] font-bold text-neutral-900 mb-1">
+            Signature du locataire
+          </div>
+          {/* Aucune signature de locataire n'est enregistrée dans
+              FITAL-IMMO : emplacement blanc + ligne pour la signature
+              manuscrite après impression. */}
+          <div className="quittance-signature-zone h-32 w-full bg-white border-b border-dotted border-neutral-400 relative flex items-center justify-center mx-auto" />
+          <div className="entry-receipt-signature-name text-[9px] text-neutral-800 mt-0.5">
+            <span className="font-bold">Nom :</span> {tenantName}
+          </div>
+        </div>
+
+        {/* 2. Signature et cachet de l'agence */}
+        <div className="flex-1 min-w-0 [&_.user-signature-block]:mt-1 [&_.user-signature-block]:px-0">
+          <div className="text-[9px] font-bold text-neutral-900 mb-1">
+            Signature et cachet de l'agence
+          </div>
+          {currentUser?.id || settings?.cachetUrl ? (
+            <UserSignatureBlock
+              userId={currentUser?.id}
+              label="Reçu par"
+              date={dateRecu}
+              cachetUrl={settings?.cachetUrl || undefined}
+            />
+          ) : (
+            /* Aucune signature d'agence disponible : emplacement blanc +
+               ligne pour la signature manuscrite après impression. */
+            <div className="quittance-signature-zone h-32 w-full bg-white border-b border-dotted border-neutral-400 relative flex items-center justify-center mx-auto" />
+          )}
           <div className="entry-receipt-signature-name text-[9px] text-neutral-800 mt-0.5">
             <span className="font-bold">Reçu par :</span>{" "}
             {currentUser
@@ -365,13 +389,6 @@ const EntryReceiptCopy: React.FC<EntryReceiptCopyProps> = ({
                   currentUser.role ? ` (${currentUser.role})` : ""
                 }`
               : "Agence"}
-          </div>
-        </div>
-
-        <div className="text-right text-[9px] pl-3 flex-shrink-0">
-          <div className="font-bold text-neutral-900 mb-0.5">Signature</div>
-          <div className="font-mono text-[10px] font-bold text-neutral-900">
-            &nbsp;
           </div>
         </div>
       </div>

@@ -5,6 +5,7 @@ import {
   Percent, User, Users,
 } from 'lucide-react';
 import { AgencySettings, Property, Tenant, LeaseContract, Inspection, Unit } from '../types';
+import type { EntryReceiptSums } from './EntryReceiptModal';
 import { formatCurrencyFCFA } from '../lib/calculations/financial';
 import { createDocumentNumber } from '../lib/documentNumber';
 
@@ -16,6 +17,10 @@ interface NewTenantWizardModalProps {
     tenant: Tenant;
     contract: LeaseContract;
     inspection: Inspection;
+    // Sommes réellement encaissées à l'entrée (7 montants saisis dans
+    // l'assistant). Transmises pour permettre l'affichage automatique du
+    // reçu d'entrée ; aucun paiement n'est créé à partir de ces valeurs.
+    initialSums?: EntryReceiptSums;
   }) => void;
   onClose: () => void;
 }
@@ -294,6 +299,17 @@ export function NewTenantWizardModal({
       tenant: newTenant,
       contract: newContract,
       inspection: newInspection,
+      // 7 montants réellement saisis à l'entrée, repris du contrat
+      // enregistré pour rester strictement cohérents avec la base.
+      initialSums: {
+        montantCaution: Number(newContract.montantCaution ?? 0),
+        acompteCaution: Number(newContract.acompteCaution ?? 0),
+        montantCommission: Number(newContract.montantCommission ?? 0),
+        avanceLoyer: Number(newContract.avanceLoyer ?? 0),
+        cautionEau: Number(newContract.cautionEau ?? 0),
+        cautionElectricite: Number(newContract.cautionElectricite ?? 0),
+        chargesDiverses: Number(newContract.chargesDiverses ?? 0),
+      },
     });
     onClose();
   };

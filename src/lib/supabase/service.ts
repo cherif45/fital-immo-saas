@@ -665,6 +665,13 @@ export function mapContractFromDb(r: any): LeaseContract {
     proprietaireNom: r.proprietaire_nom || r.proprietaireNom || "",
     loyerBase: Number(r.loyer_base ?? r.loyerBase ?? 0),
     avanceLoyer: Number(r.avance_loyer ?? r.avanceLoyer ?? 0),
+    // Montants d'entrée : lus depuis les colonnes si elles existent,
+    // sinon 0. Aucun montant n'est inventé pour les anciens contrats.
+    acompteCaution: Number(r.acompte_caution ?? r.acompteCaution ?? 0),
+    montantCommission: Number(
+      r.montant_commission ?? r.montantCommission ?? 0,
+    ),
+    chargesDiverses: Number(r.charges_diverses ?? r.chargesDiverses ?? 0),
     charges: Number(r.charges ?? 0),
     tva: Number(r.tva ?? 0),
     tom: Number(r.tom ?? 0),
@@ -676,6 +683,16 @@ export function mapContractFromDb(r: any): LeaseContract {
     ),
     cautionMontant: Number(
       r.montant_caution ?? r.caution_montant ?? r.cautionMontant ?? 0,
+    ),
+    // Montant de caution saisi à l'entrée : `montant_caution` si la colonne
+    // existe, sinon `caution_loyer` (le wizard y enregistre le montant de
+    // caution réellement convenu).
+    montantCaution: Number(
+      r.montant_caution ??
+        r.montantCaution ??
+        r.caution_loyer ??
+        r.cautionLoyer ??
+        0,
     ),
     cautionMois: Number(r.caution_mois ?? r.cautionMois ?? 2),
     fraisAdhesion: Number(r.frais_adhesion ?? r.fraisAdhesion ?? 0),
@@ -3517,7 +3534,29 @@ export async function saveContractToDb(
   if (!isSupabaseConfigured || !supabase)
     return { success: true, data: contract as LeaseContract };
   try {
-    const loyerContractuel = Number(contract.loyerBase ?? 0);
+    // ============================================================
+    // MONTANTS D'ENTRÉE : on enregistre la valeur RÉELLELEMENT
+    // présente dans le contrat. On ne remplace JAMAIS un montant
+    // d'entrée par le loyer contractuel (bug historique : la caution
+    // et l'avance de loyer étaient écrasées par `loyerBase`).
+    // Une valeur absente ou nulle reste absente/nulle (0 = valeur
+    // par défaut de la colonne), elle n'est jamais devinée.
+    // ============================================================
+    const amount = (v: unknown): number => {
+      const n = Number(v ?? 0);
+      return Number.isFinite(n) ? n : 0;
+    };
+
+    const loyerContractuel = amount(contract.loyerBase);
+
+    // La caution réellement convenue (le wizard renseigne `cautionLoyer`
+    // ET `montantCaution` avec le montant de caution saisi).
+    const cautionReelle = amount(
+      contract.cautionLoyer ?? contract.montantCaution,
+    );
+    const montantCautionReel = amount(
+      contract.montantCaution ?? contract.cautionLoyer,
+    );
 
     const record = {
       agency_id: agencyId,
@@ -3527,13 +3566,13 @@ export async function saveContractToDb(
       bien_id: contract.bienId,
       proprietaire_id: contract.proprietaireId,
       loyer_base: loyerContractuel,
-      avance_loyer: loyerContractuel,
+      avance_loyer: amount(contract.avanceLoyer),
       charges: contract.charges || 0,
-      caution_loyer: loyerContractuel,
-      montant_caution: loyerContractuel,
-      caution_eau: contract.cautionEau || 0,
-      caution_electricite: contract.cautionElectricite || 0,
-      frais_adhesion: contract.fraisAdhesion || 0,
+      caution_loyer: cautionReelle,
+      montant_caution: montantCautionReel,
+      caution_eau: amount(contract.cautionEau),
+      caution_electricite: amount(contract.cautionElectricite),
+      frais_adhesion: amount(contract.fraisAdhesion),
       date_debut: contract.dateDebut,
       date_fin: contract.dateFin,
       type_reglement: contract.typeReglement || "Mensuel",

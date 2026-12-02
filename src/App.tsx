@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   LayoutDashboard,
   Building2,
@@ -7,6 +7,7 @@ import {
   Coins,
   Menu as MenuIcon,
   Sparkles,
+  X,
 } from "lucide-react";
 import { Sidebar } from "./components/Sidebar";
 import { Topbar } from "./components/Topbar";
@@ -16,6 +17,7 @@ import { useTheme } from "./hooks/useTheme";
 import { useAgencySettings } from "./hooks/useAgencySettings";
 import { supabase, isSupabaseConfigured } from "./lib/supabase/client";
 import { formatNumber, getLocalDateString } from "./lib/utils";
+import { periodToInputValue, isSamePeriodValue } from "./lib/period";
 import { findBlockingPayment, getPeriodBalance } from "./lib/payments/duplicate";
 import { createDocumentNumber } from "./lib/documentNumber";
 import { createPendingMobilePayment } from "./lib/payments/createPendingMobilePayment";
@@ -105,6 +107,7 @@ import {
   TenantCharge,
 } from "./types";
 import type { EntryReceiptSums } from "./components/EntryReceiptModal";
+import { computeEntryReceiptTotal } from "./components/EntryReceiptModal";
 import {
   initialProperties,
   initialOwners,
@@ -293,6 +296,17 @@ export default function App() {
     sums: EntryReceiptSums;
     refRecu: string;
     adresseBien: string;
+    property?: Property | null;
+  } | null>(null);
+  // Reçu d'entrée d'un locataire DÉJÀ EXISTANT : étape de confirmation des
+  // montants (souvent incomplets dans les données historiques) avant
+  // génération du reçu. Aucun montant n'est enregistré comme paiement et
+  // le solde du locataire n'est pas modifié.
+  const [entryReceiptPrep, setEntryReceiptPrep] = useState<{
+    tenant: Tenant;
+    contract: LeaseContract;
+    property: Property | null;
+    sums: EntryReceiptSums;
   } | null>(null);
   const [ownerSlipModalOwner, setOwnerSlipModalOwner] = useState<Owner | null>(
     null,
@@ -1381,32 +1395,150 @@ export default function App() {
   };
 
   // ============================================================
+  // RÉFÉRENCE COURANTE DES BULLETINS
+  // Synchronisée à chaque rendu et mise à jour immédiatement par les
+  // handlers : permet d'identifier le bulletin existant (propriétaire +
+  // période normalisée) avant de générer un nouvel identifiant.
+  // ============================================================
+  const bulletinsVersementsRef = useRef<BulletinVersement[]>([]);
+  useEffect(() => {
+    bulletinsVersementsRef.current = bulletinsVersements;
+  }, [bulletinsVersements]);
+  const bulletinDetailsSaveTimers = useRef<Map<string, number>>(new Map());
+
+  // ============================================================
   // HANDLERS : BULLETINS
   // ============================================================
   const handleSaveBulletinVersement = (bulletin: BulletinVersement) => {
+    const current = bulletinsVersementsRef.current;
+
+    // ── UN SEUL BULLETIN PAR PROPRIÉTAIRE ET PAR PÉRIODE ─────────
+    // Filet de sécurité : on réutilise l'id, la référence et
+    // detailsBulletin du bulletin existant afin de mettre à jour ses
+    // données au lieu d'en créer un deuxième pour la même période.
+    const existant =
+      current.find((b) => b.id === bulletin.id) ??
+      current.find(
+        (b) =>
+          b.proprietaireId === bulletin.proprietaireId &&
+          isSamePeriodValue(b.periode, bulletin.periode),
+      );
+
     const enrichedBulletin: BulletinVersement = {
       ...bulletin,
+      id: existant?.id ?? bulletin.id,
+      reference: existant?.reference ?? bulletin.reference,
+      // Conservation impérative des données manuelles déjà enregistrées
+      // (encaissementsManuels / arrieresPersonnalises) : union des
+      // données transmises par le modal et de celles déjà stockées,
+      // la version stockée (plus fraîche) l'emportant en cas de conflit.
+      detailsBulletin: {
+        ...bulletin.detailsBulletin,
+        ...existant?.detailsBulletin,
+      },
       createdById: bulletin.createdById || currentUser?.id,
       createdByNom:
         bulletin.createdByNom ||
         (currentUser ? `${currentUser.prenom} ${currentUser.nom}` : "Système"),
       createdByRole: bulletin.createdByRole || currentUser?.role,
     };
-    setBulletinsVersements((prev) => {
-      const existing = prev.findIndex((b) => b.id === enrichedBulletin.id);
-      const next =
-        existing >= 0
-          ? prev.map((b) =>
-              b.id === enrichedBulletin.id ? enrichedBulletin : b,
-            )
-          : [enrichedBulletin, ...prev];
-      persistCollection("bulletin_versements", next);
-      return next;
-    });
+
+    const next = existant
+      ? current.map((b) => (b.id === existant.id ? enrichedBulletin : b))
+      : [enrichedBulletin, ...current];
+
+    bulletinsVersementsRef.current = next;
+    setBulletinsVersements(next);
+    persistCollection("bulletin_versements", next);
+
     if (currentUser?.agencyId)
       saveBulletinVersementToDb(enrichedBulletin, currentUser.agencyId).catch(
         console.warn,
       );
+  };
+
+  // ============================================================
+  // DONNÉES MANUELLES DU BULLETIN (detailsBulletin)
+  // Encaissements manuels + personnalisations des arriérés.
+  // Persistés dans Supabase via la table `bulletin_versements`
+  // (colonne JSONB `details_bulletin`), sans créer de paiement
+  // locataire ni de quittance.
+  // ============================================================
+  const handleSaveBulletinDetails = (
+    ownerId: string,
+    periode: string,
+    detailsPatch: Record<string, unknown>,
+  ) => {
+    if (!ownerId) return;
+
+    const current = bulletinsVersementsRef.current;
+    const correspondants = current.filter(
+      (b) =>
+        b.proprietaireId === ownerId && isSamePeriodValue(b.periode, periode),
+    );
+
+    // Fusion : pour chaque clé, la première valeur rencontrée fait foi,
+    // afin de ne jamais écraser les autres propriétés déjà enregistrées.
+    const detailsFusionnes: Record<string, unknown> = {};
+    correspondants.forEach((b) => {
+      const details = b.detailsBulletin;
+      if (!details || typeof details !== "object") return;
+      Object.keys(details).forEach((cle) => {
+        if (!(cle in detailsFusionnes)) detailsFusionnes[cle] = details[cle];
+      });
+    });
+    const detailsSuivants = { ...detailsFusionnes, ...detailsPatch };
+
+    const proprietaire = owners.find((o) => o.id === ownerId);
+    const cible = correspondants[0];
+    const bulletin: BulletinVersement = cible
+      ? { ...cible, detailsBulletin: detailsSuivants }
+      : {
+          id: crypto.randomUUID(),
+          reference: `BV-${periodToInputValue(periode) || periode}`,
+          proprietaireId: ownerId,
+          proprietaireNom: proprietaire
+            ? `${proprietaire.prenom} ${proprietaire.nom}`
+            : undefined,
+          periode,
+          tauxCommission: proprietaire?.tauxCommission ?? 10,
+          totalLoyersBruts: 0,
+          totalCommission: 0,
+          totalTvaCommission: 0,
+          totalDecaissements: 0,
+          totalEncaissements: 0,
+          netAReverser: 0,
+          statut: "Brouillon",
+          detailsBulletin: detailsSuivants,
+          createdById: currentUser?.id,
+          createdByNom: currentUser
+            ? `${currentUser.prenom} ${currentUser.nom}`
+            : "Système",
+          createdByRole: currentUser?.role,
+          notes: "Données manuelles du bulletin (encaissements / arriérés).",
+        };
+
+    const suivant = cible
+      ? current.map((b) => (b.id === bulletin.id ? bulletin : b))
+      : [bulletin, ...current];
+
+    bulletinsVersementsRef.current = suivant;
+    setBulletinsVersements(suivant);
+    persistCollection("bulletin_versements", suivant);
+
+    // Écriture Supabase regroupée : une série de frapses = un seul upsert.
+    if (currentUser?.agencyId) {
+      const agencyId = currentUser.agencyId;
+      const precedent = bulletinDetailsSaveTimers.current.get(bulletin.id);
+      if (precedent) window.clearTimeout(precedent);
+      bulletinDetailsSaveTimers.current.set(
+        bulletin.id,
+        window.setTimeout(() => {
+          bulletinDetailsSaveTimers.current.delete(bulletin.id);
+          saveBulletinVersementToDb(bulletin, agencyId).catch(console.warn);
+        }, 500),
+      );
+    }
   };
 
   // ============================================================
@@ -2473,10 +2605,10 @@ export default function App() {
     // ============================================================
     // REÇU D'ENTRÉE (nouveau locataire) : affiché UNIQUEMENT si des
     // sommes ont réellement été encaissées (initialSums transmis par
-    // l'assistant uniquement quand le total > 0). Aucun paiement n'est
+    // l'assistant, et total > 0 vérifié ici). Aucun paiement n'est
     // créé : le reçu retrace les montants déjà encaissés à l'entrée.
     // ============================================================
-    if (data.initialSums) {
+    if (data.initialSums && computeEntryReceiptTotal(data.initialSums) > 0) {
       const propForReceipt = properties.find(
         (p) => p.id === data.tenant.bienId || p.id === data.contract.bienId,
       );
@@ -2500,6 +2632,7 @@ export default function App() {
         sums: data.initialSums,
         refRecu: createDocumentNumber(undefined, "ENT-"),
         adresseBien: adresseBien || propForReceipt?.nom || "Adresse du bien",
+        property: propForReceipt,
       });
     }
   };
@@ -2946,6 +3079,54 @@ export default function App() {
       return contracts.filter((c) => c.locataireId === currentUser.locataireId);
     return contracts;
   })();
+  // ============================================================
+  // REÇU D'ENTRÉE (locataire DÉJÀ EXISTANT) : ouvert depuis la fiche
+  // détaillée du locataire. Le contrat est recherché dans les données
+  // déjà chargées (scopedContracts) via `locataireId`, puis le bien est
+  // retrouvé via `bienId`. Si aucun contrat n'existe, un message
+  // explicite s'affiche : aucun faux reçu n'est généré.
+  // ============================================================
+  const handleOpenEntryReceipt = (tenant: Tenant) => {
+    const contract = scopedContracts.find((c) => c.locataireId === tenant.id);
+
+    if (!contract) {
+      alert(
+        "AUCUN CONTRAT TROUVÉ\n\n" +
+          `Aucun contrat n'est enregistré pour le locataire ` +
+          `${tenant.prenom} ${tenant.nom}.\n\n` +
+          "Impossible d'éditer un reçu d'entrée sans contrat : " +
+          "aucun montant ne sera inventé.",
+      );
+      return;
+    }
+
+    const propForReceipt =
+      properties.find((p) => p.id === contract.bienId) ||
+      properties.find((p) => p.id === tenant.bienId) ||
+      null;
+
+    // Sommes reprises des champs RÉELLEMENT disponibles dans le contrat.
+    // Ce qui manque reste à 0 : rien n'est inventé. L'utilisateur devra
+    // confirmer ou renseigner ces montants avant génération du reçu.
+    const sums: EntryReceiptSums = {
+      montantCaution: Number(
+        contract.montantCaution ?? contract.cautionLoyer ?? 0,
+      ),
+      acompteCaution: Number(contract.acompteCaution ?? 0),
+      montantCommission: Number(contract.montantCommission ?? 0),
+      avanceLoyer: Number(contract.avanceLoyer ?? 0),
+      cautionEau: Number(contract.cautionEau ?? 0),
+      cautionElectricite: Number(contract.cautionElectricite ?? 0),
+      chargesDiverses: Number(contract.chargesDiverses ?? 0),
+    };
+
+    setEntryReceiptPrep({
+      tenant,
+      contract,
+      property: propForReceipt,
+      sums,
+    });
+  };
   const scopedInspections = (() => {
     if (currentUser?.role === "PROPRIETAIRE") {
       const myProps = properties.filter(
@@ -3630,6 +3811,7 @@ export default function App() {
                   onAddTenant={handleAddTenant}
                   onUpdateTenant={handleUpdateTenant}
                   onOpenTenantCharges={handleOpenTenantCharges}
+                  onOpenEntryReceipt={handleOpenEntryReceipt}
                   onOpenMobileMoney={(tenant) => handleOpenMobileMoney(tenant)}
                   onAddPayment={handleAddPayment}
                   onInitiateExit={(tenant) => setTenantExitTarget(tenant)}
@@ -3804,13 +3986,172 @@ units={units}
         </main>
       </div>
 
+      {/* ========================================================
+          REÇU D'ENTRÉE — étape de confirmation des montants
+          (locataire déjà existant). Les montants proviennent du
+          contrat ; s'ils sont incomplets, l'utilisateur les
+          renseigne ou les confirme ici avant génération. Aucun
+          montant n'est enregistré comme paiement et le solde du
+          locataire n'est pas modifié.
+          ======================================================== */}
+      {entryReceiptPrep && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/85 backdrop-blur-sm animate-in fade-in duration-200">
+          <div className="bg-[#162133] border border-[#C9A96E]/30 rounded-3xl w-full max-w-lg max-h-[92vh] overflow-y-auto shadow-2xl flex flex-col">
+            <div className="p-4 border-b border-[#C9A96E]/20 bg-[#1E2E45]/80 flex items-start justify-between gap-3">
+              <div className="min-w-0">
+                <h3 className="text-sm font-bold text-[#F0EDE8] flex items-center gap-2">
+                  <CreditCard className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <span className="truncate">
+                    Reçu d'entrée — {entryReceiptPrep.tenant.prenom}{" "}
+                    {entryReceiptPrep.tenant.nom}
+                  </span>
+                </h3>
+                <p className="text-[11px] text-[#8FA3BF] mt-1 truncate">
+                  Contrat {entryReceiptPrep.contract.ref} •{" "}
+                  {entryReceiptPrep.property?.nom ||
+                    entryReceiptPrep.tenant.bienNom ||
+                    "Bien non renseigné"}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setEntryReceiptPrep(null)}
+                className="text-[#8FA3BF] hover:text-white cursor-pointer shrink-0"
+                title="Fermer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="p-4 space-y-3 overflow-y-auto">
+              <div className="rounded-xl border border-amber-500/30 bg-amber-500/10 p-3 text-[11px] text-amber-200 leading-relaxed">
+                <strong className="block mb-1">
+                  Vérifiez les montants encaissés à l'entrée
+                </strong>
+                Les montants ci-dessous proviennent du contrat enregistré. Ceux
+                qui sont absents apparaissent en « manquant » : renseignez-les
+                (ou confirmez-les) avant de générer le reçu. Ces montants ne sont
+                <em> pas</em> enregistrés comme paiements et le solde du
+                locataire n'est pas modifié.
+              </div>
+
+              {(
+                [
+                  ["montantCaution", "Montant de caution"],
+                  ["acompteCaution", "Acompte sur caution"],
+                  ["montantCommission", "Commission d'agence"],
+                  ["avanceLoyer", "Avance de loyer"],
+                  ["cautionEau", "Caution eau"],
+                  ["cautionElectricite", "Caution électricité"],
+                  ["chargesDiverses", "Charges diverses"],
+                ] as Array<[keyof EntryReceiptSums, string]>
+              ).map(([key, label]) => {
+                const value = Number(entryReceiptPrep.sums[key] ?? 0);
+                const missing = !(value > 0);
+                return (
+                  <label
+                    key={key}
+                    className="flex items-center justify-between gap-3 rounded-xl border border-[#C9A96E]/15 bg-[#0A111D]/60 px-3 py-2"
+                  >
+                    <span className="text-xs text-[#C5D2E5] flex items-center gap-2 min-w-0">
+                      <span className="truncate">{label}</span>
+                      {missing && (
+                        <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30 shrink-0">
+                          manquant
+                        </span>
+                      )}
+                    </span>
+                    <input
+                      type="number"
+                      min={0}
+                      value={Number.isFinite(value) ? value : 0}
+                      onChange={(e) => {
+                        const next = Number(e.target.value);
+                        setEntryReceiptPrep((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                sums: {
+                                  ...prev.sums,
+                                  [key]: Number.isFinite(next) ? next : 0,
+                                },
+                              }
+                            : prev,
+                        );
+                      }}
+                      className="w-32 px-2 py-1.5 rounded-lg bg-[#0A111D] border border-[#C9A96E]/20 text-[#F0EDE8] text-xs text-right focus:border-[#C9A96E] outline-none"
+                    />
+                  </label>
+                );
+              })}
+            </div>
+
+            <div className="p-4 border-t border-[#C9A96E]/20 bg-[#1E2E45]/60 flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setEntryReceiptPrep(null)}
+                className="px-4 py-2 rounded-xl bg-[#0A111D] border border-[#C9A96E]/25 text-[#C5D2E5] text-xs font-semibold hover:bg-[#0A111D]/70 cursor-pointer"
+              >
+                Annuler
+              </button>
+              <button
+                type="button"
+                disabled={!(computeEntryReceiptTotal(entryReceiptPrep.sums) > 0)}
+                onClick={() => {
+                  const prep = entryReceiptPrep;
+                  setEntryReceiptPrep(null);
+                  if (!prep) return;
+
+                  const unitForReceipt =
+                    units.find((u) => u.id === prep.contract.bienId) ||
+                    units.find((u) => u.id === prep.tenant.bienId);
+                  const buildingForReceipt = unitForReceipt
+                    ? buildings.find((b) => b.id === unitForReceipt.buildingId)
+                    : undefined;
+                  const adresseBien = [
+                    prep.property?.adresse,
+                    prep.property?.quartier || buildingForReceipt?.quartier,
+                    prep.property?.ville || buildingForReceipt?.ville,
+                  ]
+                    .filter(Boolean)
+                    .join(", ");
+
+                  setEntryReceipt({
+                    tenant: prep.tenant,
+                    contract: prep.contract,
+                    sums: prep.sums,
+                    refRecu: createDocumentNumber(undefined, "ENT-"),
+                    adresseBien:
+                      adresseBien || prep.property?.nom || "Adresse du bien",
+                    property: prep.property,
+                  });
+                }}
+                className="px-5 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-emerald-600 text-white text-xs font-bold shadow-lg hover:scale-105 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed disabled:hover:scale-100"
+                title={
+                  computeEntryReceiptTotal(entryReceiptPrep.sums) > 0
+                    ? "Générer et imprimer le reçu d'entrée"
+                    : "Renseignez au moins un montant encaissé"
+                }
+              >
+                <CreditCard className="w-3.5 h-3.5" />
+                Générer le reçu
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {entryReceipt && (
         <ViewLoader variant="default">
           <LazyEntryReceiptModal
             tenant={entryReceipt.tenant}
             contract={entryReceipt.contract}
+            property={entryReceipt.property}
+            units={units}
+            buildings={buildings}
             sums={entryReceipt.sums}
             settings={agencySettings}
+            currentUser={currentUser}
             refRecu={entryReceipt.refRecu}
             adresseBien={entryReceipt.adresseBien}
             onClose={() => setEntryReceipt(null)}
@@ -3865,6 +4206,8 @@ units={units}
             onSaveDeduction={handleAddOwnerDeduction}
             onDeleteDeduction={handleDeleteOwnerDeduction}
             onSaveBulletin={handleSaveBulletinVersement}
+            bulletins={bulletinsVersements}
+            onSaveBulletinDetails={handleSaveBulletinDetails}
             onRequestPayment={
               currentUser &&
               ["ADMIN", "SUPER_ADMIN", "CAISSIER", "GESTIONNAIRE"].includes(

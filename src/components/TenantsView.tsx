@@ -77,6 +77,7 @@ interface TenantsViewProps {
   onAddTenant: (tenant: Tenant) => void;
   onUpdateTenant?: (tenant: Tenant) => boolean | void | Promise<boolean | void>;
   onOpenTenantCharges?: (tenant?: Tenant) => void;
+  onOpenEntryReceipt?: (tenant: Tenant) => void;
   onOpenMobileMoney?: (tenant: Tenant) => void;
   onAddPayment?: (payment: Payment) => boolean | Promise<boolean>;
   onInitiateExit?: (tenant: Tenant) => void;
@@ -112,6 +113,7 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
   onAddTenant,
   onUpdateTenant,
   onOpenTenantCharges,
+  onOpenEntryReceipt,
   onOpenMobileMoney,
   onAddPayment,
   onInitiateExit,
@@ -1129,6 +1131,21 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
                   >
                     <Zap className="w-3.5 h-3.5" />
                     <span>Charges</span>
+                  </button>
+                )}
+                {onOpenEntryReceipt && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const t = selectedTenantForDetails;
+                      setSelectedTenantForDetails(null);
+                      if (t) onOpenEntryReceipt(t);
+                    }}
+                    className="px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 text-emerald-300 border border-emerald-500/30 text-xs font-semibold flex items-center gap-1.5 cursor-pointer"
+                    title="Consulter et imprimer le reçu d'entrée du locataire"
+                  >
+                    <CreditCard className="w-3.5 h-3.5" />
+                    <span>Reçu d'entrée</span>
                   </button>
                 )}
                 <button

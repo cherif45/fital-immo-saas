@@ -15,6 +15,11 @@ import {
   AgencySettings,
 } from "../types";
 import { formatNumber, formatDate } from "../lib/utils";
+import {
+  periodToInputValue,
+  periodFromInputValue,
+  isPeriodBefore,
+} from "../lib/period";
 import { UserSignatureBlock } from "./UserSignatureBlock";
 import { getOwnerBulletinData } from "../lib/supabase/service";
 import { useAgencySettings } from "../hooks/useAgencySettings";
@@ -36,6 +41,18 @@ interface OwnerBulletinModalProps {
   onSaveDeduction?: (deduction: OwnerDeduction) => void;
   onDeleteDeduction?: (deductionId: string) => void;
   onSaveBulletin?: (bulletin: BulletinVersement) => void;
+  /** Bulletins déjà enregistrés (source de `detailsBulletin`). */
+  bulletins?: BulletinVersement[];
+  /**
+   * Persiste les données manuelles du bulletin (encaissements manuels,
+   * personnalisations des arriérés) dans `detailsBulletin`, côté Supabase.
+   * Ne crée ni paiement locataire, ni quittance.
+   */
+  onSaveBulletinDetails?: (
+    ownerId: string,
+    periode: string,
+    details: Record<string, unknown>,
+  ) => void;
   onRequestPayment?: (period: string) => void;
   isPaymentFormOpen?: boolean;
   paymentRefreshKey?: number;
@@ -158,48 +175,8 @@ function getRefCourte(ref: string | undefined): string {
   return ref.slice(-4) || "—";
 }
 
-function periodToInputValue(period: string): string {
-  const normalized = period
-    .normalize("NFD")
-    .replace(/[\u0300-\u036f]/g, "")
-    .toLowerCase()
-    .trim();
-  const inputMatch = normalized.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?$/);
-  if (inputMatch) {
-    const month = Number(inputMatch[2]);
-    return month >= 1 && month <= 12
-      ? `${inputMatch[1]}-${String(month).padStart(2, "0")}`
-      : "";
-  }
-
-  const parts = normalized.split(/\s+/);
-  const months: Record<string, string> = {
-    janvier: "01",
-    fevrier: "02",
-    mars: "03",
-    avril: "04",
-    mai: "05",
-    juin: "06",
-    juillet: "07",
-    aout: "08",
-    septembre: "09",
-    octobre: "10",
-    novembre: "11",
-    decembre: "12",
-  };
-  const month = months[parts[0]];
-  const year = parts[1];
-  return month && /^\d{4}$/.test(year || "") ? `${year}-${month}` : "";
-}
-
-function periodFromInputValue(value: string): string {
-  if (!/^\d{4}-\d{2}$/.test(value)) return "";
-  const [year, month] = value.split("-").map(Number);
-  return new Date(year, month - 1, 1).toLocaleDateString("fr-FR", {
-    month: "long",
-    year: "numeric",
-  });
-}
+// Les helpers de période (periodToInputValue / periodFromInputValue)
+// sont importés depuis ../lib/period afin d'être partagés avec App.tsx.
 
 interface LoyerLigne {
   ordre: number;
@@ -221,12 +198,34 @@ interface LoyerLigne {
 }
 
 interface ArriereLigne {
+  /** Id du paiement d'origine : clé stable de la ligne (aucune modification du paiement). */
+  id: string;
   locataire: string;
   ref: string;
   reglement: number;
   arrieres: number;
   net: number;
   observations: string;
+}
+
+/** Personnalisation saisie manuellement pour une ligne d'arriérés. */
+interface ArrierePersonnalisation {
+  observations?: string;
+  net?: string;
+}
+
+/**
+ * Encaissement saisi manuellement DANS LE BULLETIN.
+ * Ce n'est ni un paiement de loyer, ni une quittance : simple ligne
+ * de bulletin propriétaire, persistée dans `detailsBulletin`.
+ */
+interface EncaissementManuel {
+  id: string;
+  libelle: string;
+  montant: number;
+  proprietaireId: string;
+  periode: string;
+  createdAt?: string;
 }
 
 interface DecaissementLigne {
@@ -240,6 +239,8 @@ interface EncaissementLigne {
   id: string;
   libelle: string;
   montant: number;
+  /** Vrai pour une ligne ajoutée manuellement dans le bulletin. */
+  manuel?: boolean;
 }
 
 export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
@@ -259,6 +260,8 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
   onSaveDeduction,
   onDeleteDeduction,
   onSaveBulletin,
+  bulletins = [],
+  onSaveBulletinDetails,
   onRequestPayment,
   isPaymentFormOpen = false,
   paymentRefreshKey = 0,
@@ -411,6 +414,10 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
   const [showDeductionForm, setShowDeductionForm] = useState(false);
   const [deductionLibelle, setDeductionLibelle] = useState("");
   const [deductionMontant, setDeductionMontant] = useState(0);
+  const [showEncaissementForm, setShowEncaissementForm] = useState(false);
+  const [encaissementLibelle, setEncaissementLibelle] = useState("");
+  const [encaissementMontant, setEncaissementMontant] = useState(0);
+  const [encaissementErreur, setEncaissementErreur] = useState("");
   const [observationsSaisies, setObservationsSaisies] = useState<
     Record<string, string>
   >({});
@@ -763,11 +770,78 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
     0,
   );
 
+  // ============================================================
+  // DONNÉES MANUELLES DU BULLETIN (detailsBulletin)
+  // Encaissements manuels + personnalisations des arriérés.
+  // Lecture : fusion de tous les bulletins du propriétaire / de la
+  // période, la première valeur rencontrée pour une clé faisant foi.
+  // ============================================================
+  const detailsBulletin: Record<string, any> = useMemo(() => {
+    const fusion: Record<string, any> = {};
+    bulletins
+      .filter(
+        (b) =>
+          b.proprietaireId === owner.id &&
+          isSamePeriod(b.periode, bulletinPeriod),
+      )
+      .forEach((b) => {
+        const details = b.detailsBulletin;
+        if (!details || typeof details !== "object") return;
+        Object.keys(details).forEach((cle) => {
+          if (!(cle in fusion)) fusion[cle] = details[cle];
+        });
+      });
+    return fusion;
+  }, [bulletins, owner.id, bulletinPeriod]);
+
+  /** Lignes d'encaissement ajoutées manuellement dans le bulletin. */
+  const encaissementsManuels: EncaissementManuel[] = useMemo(() => {
+    const source = detailsBulletin.encaissementsManuels;
+    if (!Array.isArray(source)) return [];
+    return source
+      .filter(
+        (ligne: any) =>
+          !!ligne &&
+          typeof ligne === "object" &&
+          typeof ligne.id === "string" &&
+          typeof ligne.libelle === "string" &&
+          Number(ligne.montant) > 0 &&
+          (!ligne.proprietaireId ||
+            ligne.proprietaireId === owner.id) &&
+          (!ligne.periode || isSamePeriod(ligne.periode, bulletinPeriod)),
+      )
+      .map(
+        (ligne: any): EncaissementManuel => ({
+          id: String(ligne.id),
+          libelle: String(ligne.libelle),
+          montant: Number(ligne.montant),
+          proprietaireId: String(ligne.proprietaireId || owner.id),
+          periode: String(ligne.periode || bulletinPeriod),
+          createdAt: ligne.createdAt,
+        }),
+      );
+  }, [detailsBulletin, owner.id, bulletinPeriod]);
+
+  /** Observations / montant net saisis pour les lignes d'arriérés. */
+  const arrieresPersonnalises: Record<string, ArrierePersonnalisation> =
+    useMemo(() => {
+      const source = detailsBulletin.arrieresPersonnalises;
+      return source && typeof source === "object" && !Array.isArray(source)
+        ? (source as Record<string, ArrierePersonnalisation>)
+        : {};
+    }, [detailsBulletin]);
+
   const arrieresData: ArriereLigne[] = useMemo(() => {
     const ownerPaymentsOtherPeriod = displayPayments.filter((p) => {
       if (p.proprietaireId !== owner.id) return false;
       if (p.statut !== "Payé") return false;
+      // Un paiement de la période du bulletin appartient à la rubrique
+      // des loyers, pas aux arriérés.
       if (isSamePeriod(p.periode, bulletinPeriod)) return false;
+      // 🚫 Exclure les AVANCES : seules les périodes strictement
+      //    antérieures à la période du bulletin alimentent les arriérés.
+      //    (gère les changements d'année et les mois accentués)
+      if (!isPeriodBefore(p.periode, bulletinPeriod)) return false;
       const ownsUnit = ownerUnits.some((u) => u.id === p.bienId);
       const ownsProp = ownerProperties.some((pr) => pr.id === p.bienId);
       return ownsUnit || ownsProp;
@@ -778,6 +852,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
       const net = Math.round(montantPaye * (1 - tauxCommission / 100));
       const tenantRef = displayTenants.find((t) => t.id === p.locataireId)?.ref;
       return {
+        id: p.id,
         locataire: p.locataireNom,
         ref: getRefCourte(tenantRef),
         reglement: montantPaye,
@@ -796,8 +871,22 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
     tauxCommission,
   ]);
 
+  /** Montant net réellement affiché pour une ligne d'arriérés. */
+  const getArriereNet = (a: ArriereLigne): number => {
+    const saisie = arrieresPersonnalises[a.id]?.net;
+    if (saisie === undefined || saisie === "") return a.net;
+    const montant = Number(saisie);
+    return Number.isSafeInteger(montant) && montant >= 0 ? montant : a.net;
+  };
+  /** Observation réellement affichée pour une ligne d'arriérés. */
+  const getArriereObservation = (a: ArriereLigne): string =>
+    arrieresPersonnalises[a.id]?.observations ?? a.observations;
+
   const totalArrieres = arrieresData.reduce((sum, a) => sum + a.reglement, 0);
-  const totalArrieresNet = arrieresData.reduce((sum, a) => sum + a.net, 0);
+  const totalArrieresNet = arrieresData.reduce(
+    (sum, a) => sum + getArriereNet(a),
+    0,
+  );
 
   const ownerDeductions = deductions.filter(
     (d) =>
@@ -849,12 +938,23 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
       );
     });
 
-    return cautions.map((p) => ({
-      id: p.id,
-      libelle: `CAUTION ${p.locataireNom.toUpperCase()}`,
-      montant: p.montantPaye || 0,
-    }));
-  }, [displayPayments, owner, bulletinPeriod]);
+    return [
+      ...cautions.map((p) => ({
+        id: p.id,
+        libelle: `CAUTION ${p.locataireNom.toUpperCase()}`,
+        montant: p.montantPaye || 0,
+        manuel: false,
+      })),
+      // Encaissements saisis manuellement dans ce bulletin (simple
+      // ligne de bulletin, aucun paiement locataire créé).
+      ...encaissementsManuels.map((ligne) => ({
+        id: ligne.id,
+        libelle: ligne.libelle,
+        montant: ligne.montant,
+        manuel: true,
+      })),
+    ];
+  }, [displayPayments, owner, bulletinPeriod, encaissementsManuels]);
 
   const totalEncaissement = encaissementsLignes.reduce(
     (sum, e) => sum + e.montant,
@@ -905,11 +1005,104 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
     if (window.confirm("Supprimer cette déduction ?")) onDeleteDeduction(id);
   };
 
+  // ============================================================
+  // ENCAISSEMENT MANUEL DU BULLETIN
+  // Ligne manuelle du bulletin propriétaire : aucun paiement locataire,
+  // aucune quittance, aucun mouvement de caisse créé.
+  // ============================================================
+  const handleAddEncaissement = (e: React.FormEvent) => {
+    e.preventDefault();
+    const libelle = encaissementLibelle.trim();
+    const montant = encaissementMontant;
+
+    if (!libelle) {
+      setEncaissementErreur("Le libellé est obligatoire.");
+      return;
+    }
+    if (!Number.isFinite(montant) || montant <= 0) {
+      setEncaissementErreur("Le montant doit être strictement positif.");
+      return;
+    }
+    if (!onSaveBulletinDetails) {
+      setEncaissementErreur("Enregistrement indisponible, réessayez.");
+      return;
+    }
+
+    const nouvelle: EncaissementManuel = {
+      id: crypto.randomUUID(),
+      libelle,
+      montant: Math.round(montant),
+      proprietaireId: owner.id,
+      periode: bulletinPeriod,
+      createdAt: new Date().toISOString(),
+    };
+
+    onSaveBulletinDetails(owner.id, bulletinPeriod, {
+      encaissementsManuels: [...encaissementsManuels, nouvelle],
+    });
+
+    setEncaissementLibelle("");
+    setEncaissementMontant(0);
+    setEncaissementErreur("");
+    setShowEncaissementForm(false);
+  };
+
+  const handleDeleteEncaissement = (id: string) => {
+    if (!onSaveBulletinDetails) return;
+    if (!window.confirm("Supprimer cet encaissement manuel ?")) return;
+    onSaveBulletinDetails(owner.id, bulletinPeriod, {
+      encaissementsManuels: encaissementsManuels.filter(
+        (ligne) => ligne.id !== id,
+      ),
+    });
+  };
+
+  // ============================================================
+  // PERSONNALISATION DES LIGNES D'ARRIÉRÉS
+  // ============================================================
+  const mettreAJourArrierePersonnalisee = (
+    ligneId: string,
+    champ: "observations" | "net",
+    valeur: string | undefined,
+  ) => {
+    if (!onSaveBulletinDetails) return;
+
+    const suivant: ArrierePersonnalisation = {
+      ...(arrieresPersonnalises[ligneId] || {}),
+    };
+    if (valeur === undefined) delete suivant[champ];
+    else suivant[champ] = valeur;
+
+    const copie: Record<string, ArrierePersonnalisation> = {
+      ...arrieresPersonnalises,
+    };
+    if (Object.keys(suivant).length > 0) copie[ligneId] = suivant;
+    else delete copie[ligneId];
+
+    onSaveBulletinDetails(owner.id, bulletinPeriod, {
+      arrieresPersonnalises: copie,
+    });
+  };
+
   const handleSave = () => {
     if (!onSaveBulletin) return;
+
+    // ── UN SEUL BULLETIN PAR PROPRIÉTAIRE ET PAR PÉRIODE ─────────
+    // Avant de générer un identifiant, on cherche un bulletin déjà
+    // enregistré pour ce propriétaire et cette période normalisée.
+    // S'il existe, on réutilise son id ET sa référence : l'enregistrement
+    // devient une mise à jour, jamais un deuxième bulletin.
+    const bulletinExistant = bulletins.find(
+      (b) =>
+        b.proprietaireId === owner.id &&
+        isSamePeriod(b.periode, bulletinPeriod),
+    );
+
     const bulletin: BulletinVersement = {
-      id: crypto.randomUUID(),
-      reference: `BV-${new Date().getFullYear()}-${String(new Date().getMonth() + 1).padStart(2, "0")}`,
+      id: bulletinExistant?.id ?? crypto.randomUUID(),
+      reference:
+        bulletinExistant?.reference ??
+        `BV-${periodToInputValue(bulletinPeriod) || bulletinPeriod}`,
       proprietaireId: owner.id,
       proprietaireNom: `${owner.prenom} ${owner.nom}`,
       periode: bulletinPeriod,
@@ -922,12 +1115,21 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
       netAReverser: netAReverserAutomatique,
       statut: "Validé",
       dateValidation: new Date().toISOString().split("T")[0],
-      createdById: currentUser?.id,
-      createdByNom: gerantNom,
-      createdByRole: currentUser?.role,
+      // Conservation impérative des données manuelles déjà enregistrées
+      // (encaissementsManuels / arrieresPersonnalises) : on part de la
+      // fusion de tous les bulletins du propriétaire / de la période.
+      detailsBulletin: { ...detailsBulletin },
+      // Le créateur d'origine n'est pas réécrit lors d'une mise à jour.
+      createdById: bulletinExistant?.createdById ?? currentUser?.id,
+      createdByNom: bulletinExistant?.createdByNom ?? gerantNom,
+      createdByRole: bulletinExistant?.createdByRole ?? currentUser?.role,
     };
     onSaveBulletin(bulletin);
-    alert("✅ Bulletin enregistré avec succès.");
+    alert(
+      bulletinExistant
+        ? "✅ Bulletin mis à jour avec succès."
+        : "✅ Bulletin enregistré avec succès.",
+    );
   };
 
   return (
@@ -1025,7 +1227,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
         {/* Document imprimable */}
         <div className="bulletin-print-container print-container bg-white text-neutral-900 p-8 max-w-[210mm] mx-auto relative">
           {/* EN-TÊTE AGENCE - Logo à gauche, texte centré à droite */}
-          <div className="flex items-start gap-4 border-b-2 border-neutral-800 pb-3 mb-4">
+          <div className="flex items-start gap-4 border-b-2 border-neutral-800 pb-2 mb-2">
             {/* Logo à sa place (gauche) */}
             {agency?.logoUrl ? (
               <img
@@ -1057,11 +1259,11 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
           </div>
 
           {/* TITRE CENTRÉ */}
-          <div className="text-center mb-5">
+          <div className="text-center mb-3">
             <h1 className="text-[22px] font-black uppercase tracking-[0.15em] text-neutral-900 leading-none">
               BULLETIN DE VERSEMENT
             </h1>
-            <div className="text-[13px] text-neutral-700 mt-2 font-semibold">
+            <div className="text-[13px] text-neutral-700 mt-1 font-semibold">
               Mois de : <span className="uppercase">{moisEnMajuscules}</span>
             </div>
           </div>
@@ -1375,8 +1577,8 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                 </tr>
               </thead>
               <tbody>
-                {arrieresData.map((a, idx) => (
-                  <tr key={idx}>
+                {arrieresData.map((a) => (
+                  <tr key={a.id}>
                     <td className="p-2 border border-neutral-700 font-bold uppercase">
                       {a.locataire}
                     </td>
@@ -1390,10 +1592,74 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                       {formatNumber(a.arrieres)}
                     </td>
                     <td className="p-2 border border-neutral-700 text-right font-mono font-bold">
-                      {formatNumber(a.net)}
+                      <div className="print:hidden flex items-center justify-end gap-1">
+                        <input
+                          type="number"
+                          min={0}
+                          step={1}
+                          inputMode="numeric"
+                          aria-label={`Net des arriérés en FCFA pour ${a.locataire}`}
+                          value={arrieresPersonnalises[a.id]?.net ?? String(a.net)}
+                          onChange={(event) => {
+                            const value = event.currentTarget.value;
+                            if (
+                              value === "" ||
+                              (/^\d+$/.test(value) &&
+                                Number.isSafeInteger(Number(value)))
+                            ) {
+                              mettreAJourArrierePersonnalisee(
+                                a.id,
+                                "net",
+                                value,
+                              );
+                            }
+                          }}
+                          className="w-24 rounded border border-neutral-300 px-1 py-0.5 text-right font-mono font-bold"
+                        />
+                        {arrieresPersonnalises[a.id]?.net !== undefined && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              mettreAJourArrierePersonnalisee(
+                                a.id,
+                                "net",
+                                undefined,
+                              )
+                            }
+                            aria-label={`Rétablir le net automatique des arriérés pour ${a.locataire}`}
+                            className="text-[9px] text-blue-700 underline"
+                          >
+                            Auto
+                          </button>
+                        )}
+                      </div>
+                      <span className="hidden print:block">
+                        {formatNumber(getArriereNet(a))}
+                      </span>
                     </td>
                     <td className="p-2 border border-neutral-700 italic text-[10px]">
-                      {a.observations}
+                      <div className="print:hidden">
+                        <textarea
+                          rows={2}
+                          value={
+                            arrieresPersonnalises[a.id]?.observations ??
+                            a.observations
+                          }
+                          onChange={(e) =>
+                            mettreAJourArrierePersonnalisee(
+                              a.id,
+                              "observations",
+                              e.target.value,
+                            )
+                          }
+                          aria-label={`Observation des arriérés pour ${a.locataire}`}
+                          className="w-full resize-y bg-transparent border-none outline-none text-[10px] italic"
+                          placeholder="Ajouter une observation..."
+                        />
+                      </div>
+                      <div className="hidden print:block whitespace-pre-wrap break-words">
+                        {getArriereObservation(a)}
+                      </div>
                     </td>
                   </tr>
                 ))}
@@ -1484,13 +1750,14 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                   <th className="p-2 border border-neutral-700 text-right font-bold w-[110px]">
                     Montant_pro
                   </th>
+                  <th className="p-2 border border-neutral-700 text-center font-bold w-[30px] print:hidden"></th>
                 </tr>
               </thead>
               <tbody>
                 {encaissementsLignes.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={2}
+                      colSpan={3}
                       className="p-3 text-center text-neutral-500 italic text-[11px]"
                     >
                       Aucun encaissement
@@ -1498,12 +1765,23 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                   </tr>
                 ) : (
                   encaissementsLignes.map((e) => (
-                    <tr key={e.id}>
+                    <tr key={`${e.manuel ? "manuel" : "paiement"}-${e.id}`}>
                       <td className="p-2 border border-neutral-700 text-[10px]">
                         {e.libelle}
                       </td>
                       <td className="p-2 border border-neutral-700 text-right font-mono text-[10px]">
                         {formatNumber(e.montant)}
+                      </td>
+                      <td className="p-2 border border-neutral-700 text-center print:hidden">
+                        {e.manuel ? (
+                          <button
+                            onClick={() => handleDeleteEncaissement(e.id)}
+                            aria-label={`Supprimer l'encaissement ${e.libelle}`}
+                            className="text-rose-600 hover:text-rose-800"
+                          >
+                            <Trash2 className="w-3 h-3" />
+                          </button>
+                        ) : null}
                       </td>
                     </tr>
                   ))
@@ -1517,6 +1795,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                   <td className="p-2 border border-neutral-700 text-right font-mono text-[11px]">
                     {formatNumber(totalEncaissement)}
                   </td>
+                  <td className="p-2 border border-neutral-700 print:hidden"></td>
                 </tr>
               </tfoot>
             </table>
@@ -1533,11 +1812,20 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                   onClick={() =>
                     onRequestPayment(periodToInputValue(bulletinPeriod))
                   }
-                  className="mt-1 px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1"
+                  className="mt-1 ml-2 px-3 py-1.5 rounded bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold flex items-center gap-1"
                 >
-                  <Plus className="w-3.5 h-3.5" /> Ajouter encaissement
+                  <Plus className="w-3.5 h-3.5" /> Ajouter un paiement
                 </button>
               )}
+              <button
+                onClick={() => {
+                  setEncaissementErreur("");
+                  setShowEncaissementForm(true);
+                }}
+                className="mt-1 ml-2 px-3 py-1.5 rounded bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" /> Ajouter un Encaissement
+              </button>
             </div>
           </div>
 
@@ -1691,6 +1979,83 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                   </button>
                 </div>
               </form>
+            </div>
+          </div>
+        )}
+        {/* MODAL AJOUT ENCAISSEMENT MANUEL DU BULLETIN */}
+        {showEncaissementForm && (
+          <div className="fixed inset-0 z-[60] bg-black/80 flex items-center justify-center p-4 print:hidden">
+            <div className="bg-[#162133] border border-[#C9A96E]/40 rounded-2xl w-full max-w-md p-6 shadow-2xl space-y-4">
+              <div className="flex items-center justify-between border-b border-white/10 pb-3">
+                <h3 className="font-bold text-white text-base">
+                  Ajouter un Encaissement
+                </h3>
+                <button
+                  onClick={() => setShowEncaissementForm(false)}
+                  className="text-slate-400 hover:text-white"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              </div>
+              <form onSubmit={handleAddEncaissement} className="space-y-3 text-xs">
+                <div>
+                  <label className="block text-[11px] font-bold text-[#A8B4C4] uppercase mb-1">
+                    Libellé *
+                  </label>
+                  <input
+                    type="text"
+                    value={encaissementLibelle}
+                    onChange={(e) => setEncaissementLibelle(e.target.value)}
+                    required
+                    autoFocus
+                    placeholder="Ex : Remboursement dossier"
+                    className="w-full p-2.5 rounded-xl bg-[#1E2E45] border border-[#C9A96E]/20 text-white"
+                  />
+                </div>
+                <div>
+                  <label className="block text-[11px] font-bold text-[#C9A96E] uppercase mb-1">
+                    Montant (FCFA) *
+                  </label>
+                  <input
+                    type="number"
+                    value={encaissementMontant || ""}
+                    onChange={(e) =>
+                      setEncaissementMontant(Number(e.target.value))
+                    }
+                    required
+                    min={1}
+                    step={1}
+                    className="w-full p-2.5 rounded-xl bg-[#1E2E45] border border-[#C9A96E] text-white font-mono font-bold"
+                  />
+                </div>
+                {encaissementErreur && (
+                  <p
+                    role="alert"
+                    className="text-[11px] text-rose-300 font-semibold"
+                  >
+                    {encaissementErreur}
+                  </p>
+                )}
+                <div className="flex justify-end gap-2 pt-3 border-t border-white/10">
+                  <button
+                    type="button"
+                    onClick={() => setShowEncaissementForm(false)}
+                    className="px-4 py-2 rounded-xl bg-[#1E2E45] text-slate-300"
+                  >
+                    Annuler
+                  </button>
+                  <button
+                    type="submit"
+                    className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#C9A96E] to-[#A07840] text-[#0F1B2D] font-bold"
+                  >
+                    Ajouter
+                  </button>
+                </div>
+              </form>
+              <p className="text-[10px] text-[#6B7C94] leading-relaxed">
+                Ligne manuelle du bulletin : aucun paiement locataire, aucune
+                quittance n'est créée.
+              </p>
             </div>
           </div>
         )}
