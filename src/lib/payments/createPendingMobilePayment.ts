@@ -59,7 +59,10 @@ export function createPendingMobilePayment({
     montantTotal: amount,
     montantPaye: amount,
     montantRestant: 0,
-    modePaiement: 'Mobile Money',
+    modePaiement:
+      method === 'WAVE' ? 'Wave'
+      : method === 'ORANGE_MONEY' ? 'Orange Money'
+      : 'Mobile Money',
     moyenPaiementCode: method,
     verificationStatut: 'en_attente',
     numeroTransaction: transactionId,

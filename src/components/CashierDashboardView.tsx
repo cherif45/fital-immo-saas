@@ -64,11 +64,11 @@ export function CashierDashboardView({
     .reduce((sum, p) => sum + p.montantPaye, 0);
 
   const totalWave = payments
-    .filter((p) => (p.modePaiement === 'Mobile Money' || p.moyenPaiementCode === 'WAVE') && (p.statut === 'Payé' || p.statut === 'Partiel'))
+    .filter((p) => (p.modePaiement === 'Mobile Money' || p.modePaiement === 'Wave' || p.moyenPaiementCode === 'WAVE') && (p.statut === 'Payé' || p.statut === 'Partiel'))
     .reduce((sum, p) => sum + p.montantPaye, 0);
 
   const totalOM = payments
-    .filter((p) => p.moyenPaiementCode === 'ORANGE_MONEY' && (p.statut === 'Payé' || p.statut === 'Partiel'))
+    .filter((p) => (p.modePaiement === 'Orange Money' || p.moyenPaiementCode === 'ORANGE_MONEY') && (p.statut === 'Payé' || p.statut === 'Partiel'))
     .reduce((sum, p) => sum + p.montantPaye, 0);
 
   const totalVirement = payments

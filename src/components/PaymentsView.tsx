@@ -539,8 +539,19 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
   const filteredPayments = React.useMemo(() => {
     return displayPayments.filter((p) => {
       if (statusFilter !== "all" && p.statut !== statusFilter) return false;
-      if (methodFilter !== "all" && p.modePaiement !== methodFilter)
-        return false;
+      if (methodFilter !== "all") {
+        // Compatibilité : « Mobile Money » regroupe les anciens paiements
+        // Mobile Money ainsi que les paiements Wave / Orange Money déjà
+        // enregistrés. Les filtres Wave et Orange Money ne concernent que
+        // leur propre mode.
+        const matchesMobileMoney =
+          p.modePaiement === "Mobile Money" ||
+          p.modePaiement === "Wave" ||
+          p.modePaiement === "Orange Money";
+        if (methodFilter === "Mobile Money") {
+          if (!matchesMobileMoney) return false;
+        } else if (p.modePaiement !== methodFilter) return false;
+      }
       if (search) {
         const q = search.toLowerCase();
         return (
@@ -574,6 +585,8 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
     .filter(
       (p) =>
         (p.modePaiement === "Mobile Money" ||
+          p.modePaiement === "Wave" ||
+          p.modePaiement === "Orange Money" ||
           p.moyenPaiementCode === "WAVE" ||
           p.moyenPaiementCode === "ORANGE_MONEY") &&
         (p.statut === "Payé" || p.statut === "Partiel"),
@@ -1071,6 +1084,8 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
             <option value="all">Tous les Modes</option>
                   <option value="Espèces">Espèces (Caisse)</option>
                   <option value="Mobile Money">Mobile Money (Wave / OM)</option>
+                  <option value="Wave">Wave</option>
+                  <option value="Orange Money">Orange Money</option>
                   <option value="Virement">Virement bancaire</option>
                   <option value="Chèque">Chèque</option>
                 </select>
@@ -1192,7 +1207,9 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                           className={`text-[10px] px-2 py-0.5 rounded font-medium ${
                             p.modePaiement === "Virement"
                               ? "bg-sky-500/20 text-sky-300"
-                              : p.modePaiement === "Mobile Money"
+                              : p.modePaiement === "Mobile Money" ||
+                                  p.modePaiement === "Wave" ||
+                                  p.modePaiement === "Orange Money"
                                 ? "bg-amber-500/20 text-amber-300"
                                 : "bg-emerald-500/20 text-emerald-300"
                           }`}
@@ -1703,9 +1720,8 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
                     <option value="Espèces">
                       Espèces (Dépôt direct en caisse)
                     </option>
-                  <option value="Mobile Money">
-                      Mobile Money (Wave / Orange Money)
-                    </option>
+                    <option value="Wave">Wave</option>
+                    <option value="Orange Money">Orange Money</option>
                   <option value="Virement">Virement bancaire</option>
                   <option value="Chèque">Chèque bancaire</option>
                 </select>
@@ -1830,7 +1846,12 @@ export const PaymentsView: React.FC<PaymentsViewProps> = ({
       verificationStatut: "valide",
               montantPaye: amountPaid,
               montantRestant: Math.max(0, amountDue - amountPaid),
-              modePaiement: "Mobile Money",
+              modePaiement:
+                method === "WAVE"
+                  ? "Wave"
+                  : method === "ORANGE_MONEY"
+                    ? "Orange Money"
+                    : "Mobile Money",
               moyenPaiementCode:
                 method === "WAVE"
                   ? "WAVE"

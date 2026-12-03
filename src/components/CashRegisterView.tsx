@@ -14,7 +14,7 @@ import {
 
   UserAccount 
 
-, Payment } from '../types';
+, Payment, Tenant } from '../types';
 
 import { formatCurrencyFCFA } from '../lib/calculations/financial';
 
@@ -60,6 +60,9 @@ interface CashRegisterViewProps {
 
   cashMovements: CashMovement[];
   payments: Payment[];
+  /** Locataires transmis au rapport des opérations du jour
+   *  (référence du locataire dans la colonne « Ref. »). */
+  tenants?: Tenant[];
 
   cashClosings: CashClosing[];
 
@@ -89,6 +92,7 @@ export function CashRegisterView({
 
   cashMovements,
   payments,
+  tenants,
 
   cashClosings,
 
@@ -1120,6 +1124,7 @@ export function CashRegisterView({
           })()}
           cashMovements={displayMovements}
       payments={payments}
+          tenants={tenants}
           currentUser={currentUser}
           onClose={() => setShowDailyReport(false)}
         />

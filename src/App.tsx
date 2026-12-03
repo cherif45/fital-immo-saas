@@ -3623,6 +3623,7 @@ export default function App() {
               <LazyCashRegisterView
                 cashMovements={cashMovements}
                 payments={payments}
+                tenants={tenants}
                 cashClosings={cashClosings}
                 currentUser={currentUser}
                 onAddCashMovement={handleAddCashMovement}

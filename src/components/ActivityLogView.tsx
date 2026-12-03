@@ -595,10 +595,23 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
       `Journal d'activités — ${formatDate(selectedDate)}`,
       `
       @page{size:A4 portrait;margin:10mm 12mm;}
+      /* La feuille de style globale de l'appli masque tout le document
+         (body * { visibility:hidden }) sauf .print-container/.print-area/
+         .printable. Le journal d'activités n'a aucune de ces classes :
+         on réaffiche explicitement la zone imprimée et sa descendance. */
+      #activity-journal-printable,
+      #activity-journal-printable *{
+        visibility:visible !important;
+        -webkit-print-color-adjust:exact !important;
+        print-color-adjust:exact !important;
+      }
       #activity-journal-printable{
         width:100% !important;margin:0 auto !important;
         font-family:'DM Sans',sans-serif !important;font-size:11px !important;
         color:#000 !important;background:#fff !important;padding:0 !important;display:block !important;
+        position:static !important;left:auto !important;top:auto !important;
+        max-height:none !important;height:auto !important;overflow:visible !important;
+        box-shadow:none !important;border:none !important;border-radius:0 !important;
       }
       #activity-journal-printable *{color:inherit !important;}
       #activity-journal-printable .journal-header,

@@ -1,12 +1,15 @@
 import React, { useMemo } from 'react';
 import { X, Printer, Calendar, Download } from 'lucide-react';
-import { CashMovement, Payment, UserAccount } from '../types';
+import { CashMovement, Payment, Tenant, UserAccount } from '../types';
 import { formatNumber, getCalendarDate } from '../lib/utils';
 
 interface DailyCashReportModalProps {
   date: string; // YYYY-MM-DD
   cashMovements: CashMovement[];
   payments: Payment[];
+  /** Locataires disponibles : sert uniquement à afficher la référence
+   *  du locataire dans la colonne « Ref. » des opérations du jour. */
+  tenants?: Tenant[];
   currentUser: UserAccount;
   onClose: () => void;
 }
@@ -57,6 +60,7 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
   date,
   cashMovements,
   payments,
+  tenants,
   currentUser,
   onClose,
 }) => {
@@ -75,10 +79,15 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
       montant: Number(p.montantPaye || 0),
       beneficiaireOuPayeur: p.locataireNom,
       justificatifRef: p.quittanceNumero || p.ref,
+      // Référence du LOCAITAIRE (Tenant.ref) : c'est elle qui doit apparaître
+      // dans la colonne « Ref. ». Jamais de valeur inventée : si le locataire
+      // ou sa référence est absent, on affiche « — ».
+      refLocataire:
+        (tenants ?? []).find((t) => t.id === p.locataireId)?.ref || '',
       moyenPaiementCode: p.moyenPaiementCode,
       description: p.modePaiement,
       dateOperation: p.datePaiement || p.dateHeurePaiement,
-    })), [payments, date]);
+    })), [payments, tenants, date]);
 
   const paymentReceiptReferences = useMemo(
     () =>
@@ -148,7 +157,7 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
     loyersEncaisses.forEach((m) => {
       rows.push([
         m.beneficiaireOuPayeur || m.beneficiaire || '—',
-        m.justificatifRef || m.reference || m.ref || '—',
+        m.refLocataire || '—',
         m.moyenPaiementCode || '—',
         String(m.montant),
       ]);
@@ -265,7 +274,7 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
                     loyersEncaisses.map((m) => (
                       <tr key={m.id} className="border border-neutral-300">
                         <td className="p-1">{m.beneficiaireOuPayeur || m.beneficiaire || '—'}</td>
-                        <td className="p-1 font-mono">{m.justificatifRef || m.reference?.slice(-6) || '—'}</td>
+                        <td className="p-1 font-mono">{m.refLocataire || '—'}</td>
                         <td className="p-1">{m.moyenPaiementCode || '—'}</td>
                         <td className="p-1 text-right font-mono">{formatNumber(m.montant)}</td>
                       </tr>
