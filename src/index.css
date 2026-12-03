@@ -1934,6 +1934,88 @@ body {
   }
 }
 
+/* ============================================================
+   FIX IMPRESSION — « OPÉRATIONS DU JOUR » (journal de caisse)
+   Ciblé EXCLUSIVEMENT sur `.daily-cash-report-content` :
+   centrage sur la page A4, lisibilité des tableaux, gras,
+   pagination sans coupure ni débordement.
+   Aucune règle globale de visibilité d'impression n'est modifiée,
+   aucune autre impression de l'application n'est impactée.
+   ============================================================ */
+@media print {
+  /* 1 — Contenu centré sur la page (colonne A4) */
+  .daily-cash-report-content {
+    display: block !important;
+    box-sizing: border-box !important;
+    width: 100% !important;
+    max-width: 186mm !important; /* A4 (210mm) - marges @page (12mm) */
+    margin: 0 auto !important;
+    padding: 0 !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+
+  .daily-cash-report-content .print-page {
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 auto !important;
+    overflow: visible !important;
+    /* Pagination libre : le `break-inside: avoid` global posé sur
+       `.print-page` faisait d'un seul bloc trop long un contenu
+       qui débordait / était coupé. */
+    page-break-inside: auto !important;
+    break-inside: auto !important;
+  }
+
+  /* Blocs courts (en-tête, synthèse du solde, pied de page) :
+     ne jamais les scinder entre deux pages. */
+  .daily-cash-report-content .print-page > div:first-child,
+  .daily-cash-report-content .print-page > div:last-child,
+  .daily-cash-report-content .print-page > .mt-8 {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  /* 2 — Tableaux : texte légèrement agrandi et renforcé en gras */
+  .daily-cash-report-content table {
+    width: 100% !important;
+    border-collapse: collapse !important;
+    font-size: 12px !important;
+    font-weight: 700 !important;
+  }
+
+  .daily-cash-report-content th,
+  .daily-cash-report-content td {
+    font-size: 12px !important;
+    font-weight: 700 !important;
+    padding: 4px 6px !important;
+    overflow-wrap: anywhere !important;
+    word-break: break-word !important;
+  }
+
+  .daily-cash-report-content th {
+    font-weight: 900 !important;
+  }
+
+  /* En-têtes de tableau répétés sur chaque page, lignes jamais coupées */
+  .daily-cash-report-content thead {
+    display: table-header-group !important;
+  }
+
+  .daily-cash-report-content tr {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+    page-break-after: auto !important;
+  }
+
+  /* 3 — Le tableau de synthèse (largeur limitée) reste centré */
+  .daily-cash-report-content .max-w-md {
+    margin-left: auto !important;
+    margin-right: auto !important;
+  }
+}
+
 @media screen {
   html.theme-light {
     color-scheme: light;

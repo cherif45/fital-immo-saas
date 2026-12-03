@@ -3818,6 +3818,7 @@ export default function App() {
                   onInitiateExit={(tenant) => setTenantExitTarget(tenant)}
 
                   buildings={buildings}
+                  contracts={scopedContracts}
                 />
               </ViewLoader>
             </div>

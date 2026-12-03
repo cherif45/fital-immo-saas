@@ -37,6 +37,7 @@ import {
   Owner,
   AgencySettings,
   TenantCharge,
+  LeaseContract,
 } from "../types";
 import {
   formatCurrency,
@@ -82,6 +83,10 @@ interface TenantsViewProps {
   onAddPayment?: (payment: Payment) => boolean | Promise<boolean>;
   onInitiateExit?: (tenant: Tenant) => void;
   buildings?: any[];
+  /** Contrats visibles pour le rôle courant (scopedContracts).
+   *  Sert de repli pour résoudre le bien / l'immeuble d'un locataire
+   *  dont `bienId` est absent ou invalide. */
+  contracts?: LeaseContract[];
 }
 
 // Helper : libellé du type de pièce
@@ -118,6 +123,7 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
   onAddPayment,
   onInitiateExit,
   buildings = [],
+  contracts = [],
 }) => {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -540,6 +546,82 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
     exportToCSV("Repertoire_Locataires_FITAL_IMMO", rows, headers);
   };
 
+  // ============================================================
+  // RÉSOLUTION DU BIEN / DE L'IMMEUBLE
+  // (colonnes « Bien Loué » et « Immeuble » du répertoire)
+  //
+  // Ordre de résolution — AUCUNE valeur n'est inventée :
+  //   1. le bien déjà porté par la fiche locataire (bienNom)
+  //   2. l'unité ou le bien réellement lié par `tenant.bienId`
+  //   3. l'unité occupée par ce locataire (`locataireActuelId`)
+  //   4. le CONTRAT du locataire (repli lorsque `bienId` est absent
+  //      ou ne pointe vers aucune unité/bien connu) → son `bienId`,
+  //      puis le nom enregistré sur le contrat
+  //   5. « Non renseigné » uniquement si aucune source fiable
+  // ============================================================
+  const resolveTenantHousing = (t: Tenant) => {
+    const unitByBienId = (units as any[]).find(
+      (u: any) => String(u.id) === String(t.bienId),
+    );
+    const propertyByBienId = (properties as any[]).find(
+      (p: any) => String(p.id) === String(t.bienId),
+    );
+    const unitByOccupancy = (units as any[]).find(
+      (u: any) => String(u.locataireActuelId || "") === String(t.id),
+    );
+
+    // Repli : le contrat du locataire porte lui-même un `bienId`.
+    const contract = (contracts as LeaseContract[]).find(
+      (c) => String(c.locataireId) === String(t.id),
+    );
+    const contractProperty = contract
+      ? (properties as any[]).find(
+          (p: any) => String(p.id) === String(contract.bienId),
+        )
+      : undefined;
+    const contractUnit = contract
+      ? (units as any[]).find(
+          (u: any) => String(u.id) === String(contract.bienId),
+        )
+      : undefined;
+
+    const unit = unitByBienId || unitByOccupancy || contractUnit;
+    const property = propertyByBienId || contractProperty;
+
+    const bienNom =
+      (t.bienNom && t.bienNom.trim()) ||
+      property?.nom ||
+      unit?.nom ||
+      contract?.bienNom ||
+      "";
+
+    const buildingId =
+      unit?.buildingId ||
+      unit?.building_id ||
+      property?.buildingId ||
+      property?.building_id ||
+      "";
+
+    const building = buildingId
+      ? (buildings as any[]).find(
+          (b: any) => String(b.id) === String(buildingId),
+        )
+      : undefined;
+
+    const immeubleNom =
+      unit?.buildingNom ||
+      unit?.building?.nom ||
+      property?.buildingNom ||
+      property?.building?.nom ||
+      building?.nom ||
+      "";
+
+    return {
+      bienNom: bienNom || "Non renseigné",
+      immeubleNom: immeubleNom || "Non renseigné",
+    };
+  };
+
   return (
     <div className="space-y-6">
       {/* Top Banner */}
@@ -742,23 +824,9 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
                       </td>
 
                       <td className="py-3 px-3">
-  {(() => {
-    const unit = (units as any[]).find((u: any) =>
-      String(u.id) === String(t.bienId)
-    ) || (units as any[]).find((u: any) =>
-      String(u.locataireActuelId || "") === String(t.id)
-    );
-
-    const property = (properties as any[]).find((p: any) =>
-      String(p.id) === String(t.bienId)
-    );
-
-    return (
-      <div className="font-medium text-white max-w-[180px] truncate">
-        {t.bienNom || property?.nom || unit?.nom || "?"}
-      </div>
-    );
-  })()}
+  <div className="font-medium text-white max-w-[180px] truncate">
+    {resolveTenantHousing(t).bienNom}
+  </div>
   <div className="text-[10px] text-[#6B7C94]">
     Entr?e : {formatDate(t.dateEntree)}
     {sorted && t.dateSortie && ` ? Sortie : ${formatDate(t.dateSortie)}`}
@@ -767,36 +835,9 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
 
 
                       <td className="py-3 px-3">
-  {(() => {
-    const unit = (units as any[]).find((u: any) =>
-      String(u.id) === String(t.bienId)
-    ) || (units as any[]).find((u: any) =>
-      String(u.locataireActuelId || "") === String(t.id)
-    );
-
-    const property = (properties as any[]).find((p: any) =>
-      String(p.id) === String(t.bienId)
-    );
-
-    const buildingId =
-      unit?.buildingId || unit?.building_id ||
-      property?.buildingId || property?.building_id;
-
-    const building = (buildings as any[]).find((b: any) =>
-      String(b.id) === String(buildingId)
-    );
-
-    return (
-      <div className="font-medium text-white max-w-[160px] truncate">
-        {unit?.buildingNom ||
-          unit?.building?.nom ||
-          property?.buildingNom ||
-          property?.building?.nom ||
-          building?.nom ||
-          "?"}
-      </div>
-    );
-  })()}
+  <div className="font-medium text-white max-w-[160px] truncate">
+    {resolveTenantHousing(t).immeubleNom}
+  </div>
 </td>
                       <td className="py-3 px-3 font-mono">
                         <div className="flex items-center gap-2">
