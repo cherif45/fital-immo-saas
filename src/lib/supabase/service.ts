@@ -624,7 +624,7 @@ export function mapOwnerFromDb(r: any): Owner {
 export function mapTenantFromDb(r: any): Tenant {
   return {
     id: r.id,
-    ref: r.ref || `LOC-${r.id.slice(0, 6)}`,
+    ref: String(r.ref ?? ""),
     nom: r.nom || "",
     prenom: r.prenom || "",
     telephone: r.telephone || "",
@@ -1156,6 +1156,7 @@ export function mapInvoiceFromDb(r: any): Invoice {
     createdById: r.created_by_id || r.createdById,
     createdByNom: r.created_by_nom || r.createdByNom,
     createdByRole: r.created_by_role || r.createdByRole,
+    createdAt: r.created_at || r.createdAt,
   };
 }
 
@@ -3089,6 +3090,8 @@ export async function fetchAgencyActivityLogs(
   const activities = activitiesResult.data.map(mapActivityLogFromDb);
   const auditActivities: ActivityLog[] = auditResult.data.map((row) => {
     const createdAt = row.created_at || new Date().toISOString();
+    const auditDate = new Date(createdAt);
+    const isValidDate = !Number.isNaN(auditDate.getTime());
     return {
       id: `audit-${row.id}`,
       agencyId: row.agency_id || agencyId,
@@ -3100,8 +3103,16 @@ export async function fetchAgencyActivityLogs(
       entityRef: row.entity_ref || row.entite_id,
       title: row.action || "Action",
       description: row.details || "",
-      activityDate: createdAt.slice(0, 10),
-      activityHour: createdAt.slice(11, 19),
+      activityDate: isValidDate
+        ? getLocalDateString(auditDate)
+        : createdAt.slice(0, 10),
+      activityHour: isValidDate
+        ? auditDate.toLocaleTimeString("fr-FR", {
+            hour: "2-digit",
+            minute: "2-digit",
+            second: "2-digit",
+          })
+        : createdAt.slice(11, 19),
       createdAt,
     };
   });
@@ -3406,7 +3417,8 @@ export async function saveOwnerToDb(
 // aucun préfixe "LOC-"). Les anciennes références ont déjà été
 // normalisées et ne doivent surtout pas être réécrites.
 //
-// L'unicité n'est pas seulement calculée ici : elle est garantie par
+// Le service attribue la prochaine valeur à partir des références de
+// l'agence. L'unicité est en plus garantie par
 // la contrainte déjà présente en base
 //   CONSTRAINT uq_tenant_ref_agency UNIQUE (agency_id, ref)
 // ce qui rend la création sûre même si plusieurs utilisateurs créent
@@ -3414,6 +3426,23 @@ export async function saveOwnerToDb(
 // `saveTenantToDb`).
 const TENANT_REF_PATTERN = /^\d{4}$/;
 const TENANT_REF_MAX_ATTEMPTS = 5;
+
+export function getNextTenantRef(
+  existingReferences: readonly unknown[],
+): string {
+  const lastRef = existingReferences
+    .map((ref) => String(ref ?? ""))
+    .filter((ref) => TENANT_REF_PATTERN.test(ref))
+    .reduce((highest, ref) => Math.max(highest, Number(ref)), 0);
+
+  if (lastRef >= 9999) {
+    throw new Error(
+      "Toutes les références locataires (0000 à 9999) sont déjà attribuées.",
+    );
+  }
+
+  return String(lastRef + 1).padStart(4, "0");
+}
 
 async function generateNextTenantRef(agencyId: string): Promise<string> {
   // On ne considère QUE les références au format 4 chiffres. Le bornage
@@ -3425,33 +3454,13 @@ async function generateNextTenantRef(agencyId: string): Promise<string> {
     .from("tenants")
     .select("ref")
     .eq("agency_id", agencyId)
-    .not("ref", "is", null)
-    .gte("ref", "0000")
-    .lte("ref", "9999")
+    .filter("ref", "match", "^[0-9]{4}$")
     .order("ref", { ascending: false })
-    .limit(100);
+    .limit(1);
 
   if (error) throw error;
 
-  // Première valeur 4 chiffres rencontrée en partant du sommet.
-  const lastRef = (data || [])
-    .map((row: { ref?: string }) => String(row?.ref ?? ""))
-    .find((ref: string) => TENANT_REF_PATTERN.test(ref));
-
-  if (lastRef) {
-    const next = parseInt(lastRef, 10) + 1;
-    if (next > 9999) {
-      throw new Error(
-        "Toutes les références locataires (0000 à 9999) sont déjà attribuées.",
-      );
-    }
-    return String(next).padStart(4, "0");
-  }
-
-  // Aucune référence 4 chiffres n'existe encore pour cette agence :
-  // "0001" est forcément libre (sinon elle aurait été retournée par le
-  // filtre ci-dessus).
-  return "0001";
+  return getNextTenantRef((data || []).map((row: { ref?: string }) => row.ref));
 }
 
 // Violation de contrainte d'unicité PostgreSQL (SQLSTATE 23505).
@@ -3463,8 +3472,29 @@ export async function saveTenantToDb(
   tenant: Partial<Tenant>,
   agencyId: string,
 ): Promise<{ success: boolean; data?: Tenant; error?: string }> {
-  if (!isSupabaseConfigured || !supabase)
-    return { success: true, data: tenant as Tenant };
+  if (!isSupabaseConfigured || !supabase) {
+    const localTenants = loadLocalCollection<Tenant[]>("tenants", []);
+    const localTenant = localTenants.find((entry) => entry.id === tenant.id);
+    if (localTenant || tenant.ref) {
+      return {
+        success: true,
+        data: {
+          ...localTenant,
+          ...tenant,
+          ref: tenant.ref || localTenant?.ref || "",
+        } as Tenant,
+      };
+    }
+
+    return {
+      success: true,
+      data: {
+        ...tenant,
+        id: tenant.id || crypto.randomUUID(),
+        ref: getNextTenantRef(localTenants.map((entry) => entry.ref)),
+      } as Tenant,
+    };
+  }
   try {
     const exists = tenant.id
       ? await recordExists("tenants", tenant.id, agencyId)
@@ -3521,15 +3551,14 @@ export async function saveTenantToDb(
       if (error) throw error;
       return { success: true, data: mapTenantFromDb(data) };
     } else {
-      // CRÉATION : la référence est TOUJOURS attribuée par la base.
-      // Toute référence fournie par l'appelant est ignorée : calculée
-      // dans le navigateur, elle ne serait pas garantie unique et ne
-      // respecterait pas forcément le format 4 chiffres (c'était le cas
-      // de l'ancien générateur "LOC-…").
+      // CRÉATION : tous les parcours utilisent ce générateur commun.
+      // Toute référence fournie par l'appelant est ignorée; l'unicité
+      // finale est garantie par la contrainte de l'agence en base.
       let lastUniqueError: any = null;
 
       for (let attempt = 0; attempt < TENANT_REF_MAX_ATTEMPTS; attempt++) {
         const record = {
+          id: tenant.id || crypto.randomUUID(),
           agency_id: agencyId,
           ref: await generateNextTenantRef(agencyId),
           nom: tenant.nom,

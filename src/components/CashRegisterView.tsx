@@ -4,17 +4,15 @@ import { getLocalDateString } from '../lib/utils';
 
 import React, { useState } from 'react';
 
-import { 
-
-  CashMovement, 
-
-  CashClosing, 
-
-  CashMovementType, 
-
-  UserAccount 
-
-, Payment, Tenant } from '../types';
+import {
+  CashMovement,
+  CashClosing,
+  CashMovementType,
+  Invoice,
+  Payment,
+  Tenant,
+  UserAccount,
+} from '../types';
 
 import { formatCurrencyFCFA } from '../lib/calculations/financial';
 
@@ -60,6 +58,7 @@ interface CashRegisterViewProps {
 
   cashMovements: CashMovement[];
   payments: Payment[];
+  invoices?: Invoice[];
   /** Locataires transmis au rapport des opérations du jour
    *  (référence du locataire dans la colonne « Ref. »). */
   tenants?: Tenant[];
@@ -92,6 +91,7 @@ export function CashRegisterView({
 
   cashMovements,
   payments,
+  invoices,
   tenants,
 
   cashClosings,
@@ -1123,7 +1123,8 @@ export function CashRegisterView({
               String(today.getDate()).padStart(2, "0");
           })()}
           cashMovements={displayMovements}
-      payments={payments}
+          payments={payments}
+          invoices={invoices}
           tenants={tenants}
           currentUser={currentUser}
           onClose={() => setShowDailyReport(false)}

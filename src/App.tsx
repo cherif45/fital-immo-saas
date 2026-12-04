@@ -716,7 +716,10 @@ export default function App() {
     module: string,
     details: string,
     entityRef?: string,
+    activityDetails?: { montant?: number; entityId?: string },
   ) => {
+    const now = new Date();
+    const createdAt = now.toISOString();
     const userLabel = currentUser
       ? `${currentUser.prenom} ${currentUser.nom}`
       : "Système";
@@ -731,30 +734,37 @@ export default function App() {
       module,
       entityRef,
       details,
-      date: new Date().toISOString().replace("T", " ").substring(0, 19),
-      createdAt: new Date().toISOString(),
+      date: createdAt.replace("T", " ").substring(0, 19),
+      createdAt,
     };
     setAuditLogs((prev) => [newLog, ...prev]);
-    const activityDate = newLog.createdAt.slice(0, 10);
-    const activityHour = newLog.createdAt.slice(11, 19);
+    const activityDate = getLocalDateString(now);
+    const activityHour = now.toLocaleTimeString("fr-FR", {
+      hour: "2-digit",
+      minute: "2-digit",
+      second: "2-digit",
+    });
     const activity: ActivityLog = {
       id: `audit-${newLog.id}`,
       agencyId: currentUser?.agencyId || "",
+      userId: currentUser?.id,
       userNom: userLabel,
       activityType: "OTHER",
       entityType: module,
+      entityId: activityDetails?.entityId,
       entityRef: entityRef,
       title: action,
       description: details,
+      montant: activityDetails?.montant,
       activityDate,
       activityHour,
-      createdAt: newLog.createdAt,
+      createdAt,
     };
     if (!currentUser?.agencyId) {
       setActivityLogsError(
         "Impossible d'enregistrer l'activité : agence de l'utilisateur introuvable.",
       );
-      return;
+      return false;
     }
     setActivityLogsError(null);
     void saveActivityLogToDb(activity, currentUser.agencyId)
@@ -2377,7 +2387,7 @@ export default function App() {
       );
   };
 
-  const handleAddTenant = (newTenant: Tenant) => {
+  const handleAddTenant = async (newTenant: Tenant): Promise<boolean> => {
     const existingUnit = units.find((u) => u.id === newTenant.bienId);
     const existingProp = properties.find((p) => p.id === newTenant.bienId);
 
@@ -2387,7 +2397,7 @@ export default function App() {
       existingUnit.locataireActuelId !== newTenant.id
     ) {
       alert(`Le bien ${existingUnit.nom} est déjà occupé.`);
-      return;
+      return false;
     }
     if (
       existingProp &&
@@ -2396,7 +2406,7 @@ export default function App() {
       existingProp.locataireActuelNom !== `${newTenant.prenom} ${newTenant.nom}`
     ) {
       alert(`Le bien ${existingProp.nom} est déjà occupé.`);
-      return;
+      return false;
     }
 
     const normalizedCni = String(newTenant.cni || "")
@@ -2418,44 +2428,35 @@ export default function App() {
         `LOCATAIRE DÉJÀ ACTIF\n\n` +
           `${newTenant.prenom} ${newTenant.nom} (CNI : ${newTenant.cni}) occupe déjà : ${existingActiveLease.bienNom}`,
       );
-      return;
+      return false;
     }
 
+    if (!currentUser?.agencyId) {
+      throw new Error("Impossible de créer le locataire : agence non identifiée.");
+    }
+
+    const result = await saveTenantToDbWithLog(newTenant, currentUser.agencyId);
+    if (!result?.success || !result.data) {
+      throw new Error(result?.error || "Le locataire n'a pas été enregistré.");
+    }
+    const savedTenant = result.data;
+
     setTenants((prev) => {
-      const next = [newTenant, ...prev];
+      const next = [savedTenant, ...prev];
       persistCollection("tenants", next);
       return next;
     });
-    if (currentUser?.agencyId) {
-      // La référence (exactement 4 chiffres) est attribuée par la base de
-      // données. Dès que la sauvegarde revient, on aligne l'état local sur
-      // la référence réellement enregistrée : l'interface n'affiche jamais
-      // une valeur différente de celle stockée.
-      saveTenantToDbWithLog(newTenant, currentUser.agencyId)
-        .then((result) => {
-          const savedRef = result?.success ? result.data?.ref : undefined;
-          if (!savedRef || savedRef === newTenant.ref) return;
-          setTenants((prev) => {
-            const next = prev.map((t) =>
-              t.id === newTenant.id ? { ...t, ref: savedRef } : t,
-            );
-            persistCollection("tenants", next);
-            return next;
-          });
-        })
-        .catch(console.warn);
-    }
 
-    if (newTenant.bienId) {
+    if (savedTenant.bienId) {
       if (existingProp) {
         setProperties((prev) => {
           const next = prev.map((p) => {
-            if (p.id === newTenant.bienId) {
+            if (p.id === savedTenant.bienId) {
               const updatedP = {
                 ...p,
                 statut: "Occupé" as const,
-                locataireActuelNom: `${newTenant.prenom} ${newTenant.nom}`,
-                locataireActuelId: newTenant.id,
+                locataireActuelNom: `${savedTenant.prenom} ${savedTenant.nom}`,
+                locataireActuelId: savedTenant.id,
               };
               if (currentUser?.agencyId)
                 savePropertyToDb(updatedP, currentUser.agencyId).catch(
@@ -2473,12 +2474,12 @@ export default function App() {
       if (existingUnit) {
         setUnits((prev) => {
           const next = prev.map((u) => {
-            if (u.id === newTenant.bienId) {
+            if (u.id === savedTenant.bienId) {
               const updatedU = {
                 ...u,
                 statut: "Occupé" as const,
-                locataireActuelId: newTenant.id,
-                locataireActuelNom: `${newTenant.prenom} ${newTenant.nom}`,
+                locataireActuelId: savedTenant.id,
+                locataireActuelNom: `${savedTenant.prenom} ${savedTenant.nom}`,
               };
               if (currentUser?.agencyId)
                 saveUnitToDb(updatedU, currentUser.agencyId).catch(
@@ -2493,6 +2494,7 @@ export default function App() {
         });
       }
     }
+    return true;
   };
 
   const handleUpdateTenant = async (updatedTenant: Tenant): Promise<boolean> => {
@@ -2840,8 +2842,10 @@ export default function App() {
     return savedDisbursement;
   };
   const handleAddInvoice = async (newInvoice: Invoice): Promise<void> => {
+    const createdAt = newInvoice.createdAt || new Date().toISOString();
     const enrichedInvoice: Invoice = {
       ...newInvoice,
+      createdAt,
       createdById: newInvoice.createdById || currentUser?.id,
       createdByNom:
         newInvoice.createdByNom ||
@@ -2857,7 +2861,10 @@ export default function App() {
       if (!result.success) {
         throw new Error(result.error || "Impossible d'enregistrer la facture.");
       }
-      invoiceToUse = result.data || enrichedInvoice;
+      invoiceToUse = {
+        ...(result.data || enrichedInvoice),
+        createdAt: result.data?.createdAt || createdAt,
+      };
     }
 
     setInvoices((prev) => {
@@ -2868,8 +2875,9 @@ export default function App() {
     handleTriggerAuditLog(
       "INVOICE_CREATED",
       "Factures",
-      `${invoiceToUse.ref} — ${invoiceToUse.type} — ${formatNumber(invoiceToUse.total)} FCFA`,
+      `${invoiceToUse.ref} — ${invoiceToUse.type} — ${invoiceToUse.locataireNom || invoiceToUse.proprietaireNom || "Client non renseigné"} — ${formatNumber(invoiceToUse.total)} FCFA`,
       invoiceToUse.ref,
+      { montant: Number(invoiceToUse.total) || 0, entityId: invoiceToUse.id },
     );
 
     // 🆕 Si c'est une facture de travaux décaissée sur le propriétaire,
@@ -3645,6 +3653,7 @@ export default function App() {
               <LazyCashRegisterView
                 cashMovements={cashMovements}
                 payments={payments}
+                invoices={invoices}
                 tenants={tenants}
                 cashClosings={cashClosings}
                 currentUser={currentUser}

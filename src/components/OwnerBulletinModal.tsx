@@ -614,11 +614,11 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
         tenant !== undefined &&
         getDateMonthIndex(tenant.dateEntree) === selectedMonthIndex;
 
-      const refCourte = getRefCourte(tenant?.ref);
+      const tenantRef = tenant?.ref || "—";
       const bienLoue = unitNom || "—";
 
       return {
-        ref: refCourte,
+        ref: tenantRef,
         unitId,
         tenantId: tenant?.id || historicalPayment?.locataireId || "",
         unitNom: bienLoue,
@@ -630,7 +630,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
         locataire: tenant
           ? `${tenant.prenom} ${tenant.nom}`
           : historicalPayment?.locataireNom || "—",
-        locataireRef: refCourte,
+        locataireRef: tenantRef,
         loyer: loyerAttendu,
         net: netProprietaire,
         observation: estNonPayeur
@@ -854,7 +854,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
       return {
         id: p.id,
         locataire: p.locataireNom,
-        ref: getRefCourte(tenantRef),
+        ref: tenantRef || "—",
         reglement: montantPaye,
         arrieres: 0,
         net,
@@ -1404,10 +1404,10 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                     key={l.unitId}
                     className={idx % 2 === 0 ? "bg-white" : "bg-neutral-50"}
                   >
-                    <td className="p-2 border border-neutral-700 font-bold text-neutral-900 uppercase">
+                    <td className="p-2 border border-neutral-700 font-bold text-neutral-900 uppercase whitespace-normal break-words">
                       {l.locataire}
                     </td>
-                    <td className="p-2 border border-neutral-700 font-mono">
+                    <td className="p-2 border border-neutral-700 font-mono whitespace-normal break-all">
                       {l.locataireRef}
                     </td>
                     <td className="p-2 border border-neutral-700">

@@ -1,12 +1,13 @@
 import React, { useMemo } from 'react';
 import { X, Printer, Calendar, Download } from 'lucide-react';
-import { CashMovement, Payment, Tenant, UserAccount } from '../types';
+import { CashMovement, Invoice, Payment, Tenant, UserAccount } from '../types';
 import { formatNumber, getCalendarDate } from '../lib/utils';
 
 interface DailyCashReportModalProps {
   date: string; // YYYY-MM-DD
   cashMovements: CashMovement[];
   payments: Payment[];
+  invoices?: Invoice[];
   /** Locataires disponibles : sert uniquement à afficher la référence
    *  du locataire dans la colonne « Ref. » des opérations du jour. */
   tenants?: Tenant[];
@@ -60,6 +61,7 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
   date,
   cashMovements,
   payments,
+  invoices = [],
   tenants,
   currentUser,
   onClose,
@@ -100,6 +102,19 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
       ),
     [payments],
   );
+  const invoicesDuJour = useMemo(() => {
+    const uniqueInvoices = new Map<string, Invoice>();
+    invoices.forEach((invoice) => {
+      if (
+        invoice.createdAt &&
+        getCalendarDate(invoice.createdAt) === date &&
+        !uniqueInvoices.has(invoice.id)
+      ) {
+        uniqueInvoices.set(invoice.id, invoice);
+      }
+    });
+    return [...uniqueInvoices.values()];
+  }, [invoices, date]);
   const mouvementsDuJour = useMemo(
     () =>
       cashMovements.filter((movement) => {
@@ -133,6 +148,10 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
   // TOTAUX
   // ============================================================
   const totalLoyers = loyersEncaisses.reduce((s, m) => s + m.montant, 0);
+  const totalFacturesEmises = invoicesDuJour.reduce(
+    (sum, invoice) => sum + (Number(invoice.total) || 0),
+    0,
+  );
   const totalAutresEnc = autresEncaissements.reduce((s, m) => s + m.montant, 0);
   const totalDecProp = decaissementsProprietaire.reduce((s, m) => s + m.montant, 0);
   const totalAutresDec = autresDecaissements.reduce((s, m) => s + m.montant, 0);
@@ -163,6 +182,22 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
       ]);
     });
     rows.push(['', '', 'Total:', String(totalLoyers)]);
+    rows.push([]);
+
+    rows.push(['Factures émises (hors encaissements)']);
+    rows.push(['Numéro', 'Client / locataire', 'Date / heure de création', 'Montant facturé']);
+    invoicesDuJour.forEach((invoice) => {
+      const createdAt = invoice.createdAt ? new Date(invoice.createdAt) : null;
+      rows.push([
+        invoice.ref || invoice.numero || '—',
+        invoice.locataireNom || invoice.proprietaireNom || 'Client non renseigné',
+        createdAt && !Number.isNaN(createdAt.getTime())
+          ? createdAt.toLocaleString('fr-FR')
+          : '—',
+        String(Number(invoice.total) || 0),
+      ]);
+    });
+    rows.push(['', '', 'Total facturé hors encaissements :', String(totalFacturesEmises)]);
     rows.push([]);
 
     rows.push(['Autres Encaissements']);
@@ -286,6 +321,64 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
                       {formatNumber(totalLoyers)}
                     </td>
                   </tr>
+                </tbody>
+              </table>
+            </div>
+
+            {/* Factures émises : elles ne constituent pas des encaissements. */}
+            <div className="mb-5">
+              <div className="font-bold text-sm mb-1">
+                Factures émises — hors encaissements
+              </div>
+              <p className="text-[10px] text-neutral-600 mb-1">
+                Une facture émise n'est pas un règlement reçu.
+              </p>
+              <table className="w-full text-[10px] border-collapse">
+                <thead>
+                  <tr className="border border-neutral-400">
+                    <th className="p-1 text-left font-bold">N° facture</th>
+                    <th className="p-1 text-left font-bold">Client / locataire</th>
+                    <th className="p-1 text-left font-bold">Date / heure de création</th>
+                    <th className="p-1 text-right font-bold w-[100px]">Montant facturé</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {invoicesDuJour.length === 0 ? (
+                    <tr>
+                      <td colSpan={4} className="p-2 text-center text-neutral-400 italic border border-neutral-300">
+                        Aucune facture émise
+                      </td>
+                    </tr>
+                  ) : (
+                    invoicesDuJour.map((invoice) => (
+                      <tr key={invoice.id} className="border border-neutral-300">
+                        <td className="p-1 font-mono break-words">
+                          {invoice.ref || invoice.numero || '—'}
+                        </td>
+                        <td className="p-1 break-words">
+                          {invoice.locataireNom || invoice.proprietaireNom || 'Client non renseigné'}
+                        </td>
+                        <td className="p-1 whitespace-nowrap">
+                          {invoice.createdAt
+                            ? new Date(invoice.createdAt).toLocaleString('fr-FR')
+                            : '—'}
+                        </td>
+                        <td className="p-1 text-right font-mono">
+                          {formatNumber(Number(invoice.total) || 0)}
+                        </td>
+                      </tr>
+                    ))
+                  )}
+                  {invoicesDuJour.length > 0 && (
+                    <tr className="font-bold">
+                      <td colSpan={3} className="p-1 text-right">
+                        Total facturé hors encaissements :
+                      </td>
+                      <td className="p-1 text-right font-mono border-t-2 border-neutral-900">
+                        {formatNumber(totalFacturesEmises)}
+                      </td>
+                    </tr>
+                  )}
                 </tbody>
               </table>
             </div>

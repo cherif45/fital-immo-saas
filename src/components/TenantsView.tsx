@@ -75,7 +75,7 @@ interface TenantsViewProps {
   currentUser?: UserAccount;
   onOpenQuickReminder: (tenant: Tenant) => void;
   onOpenNewPayment: (tenant?: Tenant) => void;
-  onAddTenant: (tenant: Tenant) => void;
+  onAddTenant: (tenant: Tenant) => Promise<boolean>;
   onUpdateTenant?: (tenant: Tenant) => boolean | void | Promise<boolean | void>;
   onOpenTenantCharges?: (tenant?: Tenant) => void;
   onOpenEntryReceipt?: (tenant: Tenant) => void;
@@ -155,6 +155,7 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
   const [loyerMensuel, setLoyerMensuel] = useState<number>(0);
   const [conjointNom, setConjointNom] = useState("");
   const [conjointTelephone, setConjointTelephone] = useState("");
+  const [isSavingNewTenant, setIsSavingNewTenant] = useState(false);
 
   // État de modification des informations d'identité et de contact
   const [isEditingTenantInfo, setIsEditingTenantInfo] = useState(false);
@@ -400,7 +401,7 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
   // ============================================================
   // HANDLER : Créer un locataire
   // ============================================================
-  const handleSubmitTenant = (e: React.FormEvent) => {
+  const handleSubmitTenant = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!canManageTenants) {
       alert("Action non autorisée.");
@@ -477,24 +478,34 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
       solvabiliteScore: 92,
     };
 
-    onAddTenant(newTenant);
+    setIsSavingNewTenant(true);
+    try {
+      if (!(await onAddTenant(newTenant))) return;
 
-    // Reset
-    setIsAddTenantModalOpen(false);
-    setNom("");
-    setPrenom("");
-    setCni("");
-    setTypePiece("CNI"); // 🆕
-    setDateDelivrancePiece("");
-    setTelephone("+221 77 ");
-    setEmail("");
-    setProfession("");
-    setEmployeur("");
-    setRevenuMensuel(1000000);
-    setBienId("");
-    setLoyerMensuel(0);
-    setConjointNom("");
-    setConjointTelephone("");
+      setIsAddTenantModalOpen(false);
+      setNom("");
+      setPrenom("");
+      setCni("");
+      setTypePiece("CNI");
+      setDateDelivrancePiece("");
+      setTelephone("+221 77 ");
+      setEmail("");
+      setProfession("");
+      setEmployeur("");
+      setRevenuMensuel(1000000);
+      setBienId("");
+      setLoyerMensuel(0);
+      setConjointNom("");
+      setConjointTelephone("");
+    } catch (error) {
+      alert(
+        error instanceof Error
+          ? error.message
+          : "Impossible d'enregistrer le locataire.",
+      );
+    } finally {
+      setIsSavingNewTenant(false);
+    }
   };
 
   const handleConfirmExit = () => {
@@ -763,7 +774,7 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
       {/* Tenants Table */}
       <div className="rounded-2xl bg-[#162133] border border-[#C9A96E]/20 shadow-2xl overflow-hidden">
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs border-collapse min-w-[1000px]">
+          <table className="tenants-table w-full text-left text-xs border-collapse min-w-[1000px]">
             <thead>
               <tr className="bg-[#1E2E45]/80 text-[#A8B4C4] font-semibold uppercase tracking-wider text-[10px] border-b border-[#C9A96E]/20">
                 <th className="py-3 px-4 border-r border-[#C9A96E]/10">Locataire</th>
@@ -1845,10 +1856,15 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#C9A96E] to-[#A07840] text-[#0F1B2D] font-bold shadow-lg hover:scale-105 transition-all flex items-center gap-2 cursor-pointer"
+                  disabled={isSavingNewTenant}
+                  className="px-5 py-2 rounded-xl bg-gradient-to-r from-[#C9A96E] to-[#A07840] text-[#0F1B2D] font-bold shadow-lg hover:scale-105 transition-all flex items-center gap-2 cursor-pointer disabled:opacity-60 disabled:cursor-wait"
                 >
                   <CheckCircle2 className="w-4 h-4" />
-                  <span>Enregistrer le Locataire</span>
+                  <span>
+                    {isSavingNewTenant
+                      ? "Enregistrement..."
+                      : "Enregistrer le Locataire"}
+                  </span>
                 </button>
               </div>
             </form>

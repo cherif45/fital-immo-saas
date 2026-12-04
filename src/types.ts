@@ -773,6 +773,7 @@ export interface Invoice extends AuditSignature {
   statut: InvoiceStatus;
   lignes?: InvoiceLine[];
   notes?: string;
+  createdAt?: string;
 }
 
 // ============================================================

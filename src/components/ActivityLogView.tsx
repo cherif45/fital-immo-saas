@@ -22,7 +22,12 @@ import {
   FileText,
 } from "lucide-react";
 import { ActivityLog, UserAccount, AgencySettings } from "../types";
-import { formatCurrency, formatNumber, formatDate } from "../lib/utils";
+import {
+  formatCurrency,
+  formatNumber,
+  formatDate,
+  getLocalDateString,
+} from "../lib/utils";
 import { printElementById } from "../lib/printDocument";
 
 interface ActivityLogViewProps {
@@ -476,7 +481,7 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
   error = null,
 }) => {
   const [selectedDate, setSelectedDate] = useState<string>(
-    new Date().toISOString().split("T")[0],
+    getLocalDateString(),
   );
   const [search, setSearch] = useState("");
   const [typeFilter, setTypeFilter] = useState<string>("all");
@@ -489,7 +494,7 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
 
   const getDateRange = () => {
     if (dateRangeMode === "all") return null;
-    const ref = new Date(selectedDate);
+    const ref = new Date(`${selectedDate}T00:00:00`);
     const start = new Date(ref);
     const end = new Date(ref);
 
@@ -502,8 +507,8 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
     }
 
     return {
-      start: start.toISOString().split("T")[0],
-      end: end.toISOString().split("T")[0],
+      start: getLocalDateString(start),
+      end: getLocalDateString(end),
     };
   };
 
@@ -679,7 +684,7 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
   const setQuickDate = (offset: number) => {
     const d = new Date();
     d.setDate(d.getDate() + offset);
-    setSelectedDate(d.toISOString().split("T")[0]);
+    setSelectedDate(getLocalDateString(d));
   };
 
   return (
@@ -741,7 +746,7 @@ export const ActivityLogView: React.FC<ActivityLogViewProps> = ({
             <button
               onClick={() => setQuickDate(0)}
               className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all cursor-pointer ${
-                selectedDate === new Date().toISOString().split("T")[0] &&
+                selectedDate === getLocalDateString() &&
                 dateRangeMode === "day"
                   ? "bg-[#C9A96E] text-[#0F1B2D]"
                   : "bg-[#1E2E45] text-[#A8B4C4] hover:text-white"

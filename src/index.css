@@ -422,6 +422,9 @@ body {
 .theme-border-hover {
   border-color: var(--border-hover);
 }
+.tenants-table .border-r {
+  border-right-color: rgba(201, 169, 110, 0.2);
+}
 .theme-accent {
   color: var(--accent);
 }
