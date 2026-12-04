@@ -2016,6 +2016,45 @@ body {
   }
 }
 
+/* ============================================================
+   FIX IMPRESSION PHYSIQUE — « OPÉRATIONS DU JOUR »
+   ------------------------------------------------------------
+   CAUSE : le rapport est monté DANS l'arborescence de l'application
+   (App.tsx → div.flex-1 … md:pl-64 → main … md:p-8 → CashRegisterView
+   → modal). À l'impression, la sidebar (<aside>) est masquée par la
+   règle globale `nav, aside, .sidebar { display:none }`, MAIS ses
+   ancêtres conservent leurs paddings :
+     - div.flex-1 … md:pl-64  → padding-left : 16rem (256px)
+     - main … md:p-8          → padding      : 2rem
+   Le document était donc centré dans une zone elle-même décalée vers
+   la droite → décalage sur imprimante physique, débordement hors du
+   bord droit de la feuille et page supplémentaire.
+   ------------------------------------------------------------
+   CORRECTION : remise à zéro de la chaîne d'ancêtres UNIQUEMENT quand
+   CE rapport est imprimé (sélecteur `:has(.daily-cash-report-modal)`),
+   afin que le bloc imprimé soit posé directement dans la zone
+   imprimable définie par `@page` (A4, marges 12mm) puis centré par
+   `margin: 0 auto`. Aucune autre impression de l'application n'est
+   affectée, car aucune règle globale n'est modifiée.
+   ============================================================ */
+@media print {
+  body:has(.daily-cash-report-modal) *:has(.daily-cash-report-modal) {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    box-sizing: border-box !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    transform: none !important;
+    filter: none !important;
+    backdrop-filter: none !important;
+    overflow: visible !important;
+  }
+}
+
 @media screen {
   html.theme-light {
     color-scheme: light;
