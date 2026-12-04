@@ -2426,10 +2426,25 @@ export default function App() {
       persistCollection("tenants", next);
       return next;
     });
-    if (currentUser?.agencyId)
-      saveTenantToDbWithLog(newTenant, currentUser.agencyId).catch(
-        console.warn,
-      );
+    if (currentUser?.agencyId) {
+      // La référence (exactement 4 chiffres) est attribuée par la base de
+      // données. Dès que la sauvegarde revient, on aligne l'état local sur
+      // la référence réellement enregistrée : l'interface n'affiche jamais
+      // une valeur différente de celle stockée.
+      saveTenantToDbWithLog(newTenant, currentUser.agencyId)
+        .then((result) => {
+          const savedRef = result?.success ? result.data?.ref : undefined;
+          if (!savedRef || savedRef === newTenant.ref) return;
+          setTenants((prev) => {
+            const next = prev.map((t) =>
+              t.id === newTenant.id ? { ...t, ref: savedRef } : t,
+            );
+            persistCollection("tenants", next);
+            return next;
+          });
+        })
+        .catch(console.warn);
+    }
 
     if (newTenant.bienId) {
       if (existingProp) {
@@ -2567,7 +2582,14 @@ export default function App() {
       return;
     }
     const realTenantId = tenantResult.data?.id || data.tenant.id;
-    const tenantToSave = { ...data.tenant, id: realTenantId };
+    // La référence affichée doit être EXACTEMENT celle enregistrée en
+    // base (4 chiffres, ex. "0042") : on reprend la valeur retournée par
+    // la sauvegarde, jamais un identifiant calculé dans le navigateur.
+    const tenantToSave: Tenant = {
+      ...data.tenant,
+      id: realTenantId,
+      ref: tenantResult.data?.ref,
+    };
     const contractToSave = { ...data.contract, locataireId: realTenantId };
     const inspectionToSave = { ...data.inspection, locataireId: realTenantId };
 

@@ -195,11 +195,15 @@ export function NewTenantWizardModal({
     const contractId = crypto.randomUUID();
     const inspectionId = crypto.randomUUID();
 
-    const refLocataire = createDocumentNumber(undefined, 'LOC-');
-
+    // ⚠️ La référence du locataire n'est JAMAIS générée ici.
+    // Créer une référence dans le navigateur (ancien appel
+    // `createDocumentNumber(undefined, 'LOC-')`) produisait un format long
+    // du type "LOC-2026-…" et, surtout, cette valeur étant non vide,
+    // elle contournait le générateur de la base dans `saveTenantToDb`.
+    // La référence (exactement 4 chiffres, ex. "0042") est attribuée par
+    // la base de données, seule source faisant autorité pour l'unicité.
     const newTenant: Tenant = {
       id: tenantId,
-      ref: refLocataire,
       nom: nom.toUpperCase(),
       prenom,
       telephone,

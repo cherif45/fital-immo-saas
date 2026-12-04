@@ -766,13 +766,13 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
           <table className="w-full text-left text-xs border-collapse min-w-[1000px]">
             <thead>
               <tr className="bg-[#1E2E45]/80 text-[#A8B4C4] font-semibold uppercase tracking-wider text-[10px] border-b border-[#C9A96E]/20">
-                <th className="py-3 px-4">Locataire</th>
-                <th className="py-3 px-3">Bien Loué</th>
-                <th className="py-3 px-3">Immeuble</th>
-                <th className="py-3 px-3">Contact & Pièce</th>
-                <th className="py-3 px-3 text-right">Loyer Mensuel</th>
-                <th className="py-3 px-3 text-center">Solvabilité</th>
-                <th className="py-3 px-3 text-center">Statut</th>
+                <th className="py-3 px-4 border-r border-[#C9A96E]/10">Locataire</th>
+                <th className="py-3 px-3 border-r border-[#C9A96E]/10">Bien Loué</th>
+                <th className="py-3 px-3 border-r border-[#C9A96E]/10">Immeuble</th>
+                <th className="py-3 px-3 border-r border-[#C9A96E]/10">Contact & Pièce</th>
+                <th className="py-3 px-3 text-right border-r border-[#C9A96E]/10">Loyer Mensuel</th>
+                <th className="py-3 px-3 text-center border-r border-[#C9A96E]/10">Solvabilité</th>
+                <th className="py-3 px-3 text-center border-r border-[#C9A96E]/10">Statut</th>
                 <th className="py-3 px-4 text-center">Actions</th>
               </tr>
             </thead>
@@ -801,7 +801,7 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
                       key={t.id}
                       className={`hover:bg-[#1E2E45]/40 transition-colors ${sorted ? "opacity-70" : ""}`}
                     >
-                      <td className="py-3 px-4">
+                      <td className="py-3 px-4 border-r border-[#C9A96E]/10">
                         <div className="flex items-center gap-2.5">
                           <div
                             className={`w-8 h-8 rounded-full flex items-center justify-center font-bold text-xs flex-shrink-0 ${realStatus.bg} ${realStatus.text} ${realStatus.border} border`}
@@ -823,7 +823,7 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
                         </div>
                       </td>
 
-                      <td className="py-3 px-3">
+                      <td className="py-3 px-3 border-r border-[#C9A96E]/10">
   <div className="font-medium text-white max-w-[180px] truncate">
     {resolveTenantHousing(t).bienNom}
   </div>
@@ -834,12 +834,12 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
 </td>
 
 
-                      <td className="py-3 px-3">
+                      <td className="py-3 px-3 border-r border-[#C9A96E]/10">
   <div className="font-medium text-white max-w-[160px] truncate">
     {resolveTenantHousing(t).immeubleNom}
   </div>
 </td>
-                      <td className="py-3 px-3 font-mono">
+                      <td className="py-3 px-3 font-mono border-r border-[#C9A96E]/10">
                         <div className="flex items-center gap-2">
                           <span className="text-white text-xs font-semibold whitespace-nowrap">
                             {t.telephone || "—"}
@@ -888,12 +888,12 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
                         </div>
                       </td>
 
-                      <td className="py-3 px-3 text-right font-mono font-bold text-white">
+                      <td className="py-3 px-3 text-right font-mono font-bold text-white border-r border-[#C9A96E]/10">
                         {formatNumber(t.loyerMensuel)}{" "}
                         <span className="text-[10px] text-[#C9A96E]">FCFA</span>
                       </td>
 
-                      <td className="py-3 px-3 text-center">
+                      <td className="py-3 px-3 text-center border-r border-[#C9A96E]/10">
                         <span
                           className={`text-xs font-mono font-bold ${solvabilite >= 80 ? "text-emerald-400" : solvabilite >= 60 ? "text-amber-400" : "text-rose-400"}`}
                         >
@@ -901,7 +901,7 @@ export const TenantsView: React.FC<TenantsViewProps> = ({
                         </span>
                       </td>
 
-                      <td className="py-3 px-3 text-center">
+                      <td className="py-3 px-3 text-center border-r border-[#C9A96E]/10">
                         <div className="flex flex-col items-center gap-1">
                           <span
                             className={`text-[10px] px-2 py-0.5 rounded-full font-semibold border ${realStatus.bg} ${realStatus.text} ${realStatus.border}`}

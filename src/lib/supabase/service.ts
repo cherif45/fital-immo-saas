@@ -3399,29 +3399,64 @@ export async function saveOwnerToDb(
 // CRUD : TENANTS
 // -----------------------------------------------------------
 
+// -----------------------------------------------------------
+// RÉFÉRENCE LOCATAIRE — EXACTEMENT 4 CHIFFRES
+// -----------------------------------------------------------
+// Format obligatoire : "0001" … "9999" (zéros initiaux conservés,
+// aucun préfixe "LOC-"). Les anciennes références ont déjà été
+// normalisées et ne doivent surtout pas être réécrites.
+//
+// L'unicité n'est pas seulement calculée ici : elle est garantie par
+// la contrainte déjà présente en base
+//   CONSTRAINT uq_tenant_ref_agency UNIQUE (agency_id, ref)
+// ce qui rend la création sûre même si plusieurs utilisateurs créent
+// un locataire simultanément (voir la boucle de reprise de
+// `saveTenantToDb`).
+const TENANT_REF_PATTERN = /^\d{4}$/;
+const TENANT_REF_MAX_ATTEMPTS = 5;
+
 async function generateNextTenantRef(agencyId: string): Promise<string> {
-  // Trouve le plus grand numéro existant sur 4 chiffres
-  const { data } = await supabase!
+  // On ne considère QUE les références au format 4 chiffres. Le bornage
+  // lexicographique "0000".."9999" exclut d'elles-mêmes les anciennes
+  // références longues (ex. "LOC-…" : 'L' > '9'), et comme toutes les
+  // chaînes retenues font exactement 4 caractères, le tri décroissant
+  // coïncide avec l'ordre numérique.
+  const { data, error } = await supabase!
     .from("tenants")
     .select("ref")
     .eq("agency_id", agencyId)
     .not("ref", "is", null)
+    .gte("ref", "0000")
+    .lte("ref", "9999")
     .order("ref", { ascending: false })
-    .limit(1);
+    .limit(100);
 
-  const lastRef = data?.[0]?.ref || "0000";
-  // Si la dernière ref est au format 4 chiffres
-  if (/^\d{4}$/.test(lastRef)) {
-    const next = String(parseInt(lastRef, 10) + 1).padStart(4, "0");
-    return next;
+  if (error) throw error;
+
+  // Première valeur 4 chiffres rencontrée en partant du sommet.
+  const lastRef = (data || [])
+    .map((row: { ref?: string }) => String(row?.ref ?? ""))
+    .find((ref: string) => TENANT_REF_PATTERN.test(ref));
+
+  if (lastRef) {
+    const next = parseInt(lastRef, 10) + 1;
+    if (next > 9999) {
+      throw new Error(
+        "Toutes les références locataires (0000 à 9999) sont déjà attribuées.",
+      );
+    }
+    return String(next).padStart(4, "0");
   }
-  // Sinon on compte et on prend le prochain
-  const { count } = await supabase!
-    .from("tenants")
-    .select("id", { count: "exact", head: true })
-    .eq("agency_id", agencyId)
-    .is("deleted_at", null);
-  return String((count || 0) + 1).padStart(4, "0");
+
+  // Aucune référence 4 chiffres n'existe encore pour cette agence :
+  // "0001" est forcément libre (sinon elle aurait été retournée par le
+  // filtre ci-dessus).
+  return "0001";
+}
+
+// Violation de contrainte d'unicité PostgreSQL (SQLSTATE 23505).
+function isUniqueViolation(error: any): boolean {
+  return error?.code === "23505";
 }
 
 export async function saveTenantToDb(
@@ -3486,38 +3521,59 @@ export async function saveTenantToDb(
       if (error) throw error;
       return { success: true, data: mapTenantFromDb(data) };
     } else {
-      const record = {
-        agency_id: agencyId,
-        ref: tenant.ref || (await generateNextTenantRef(agencyId)),
-        nom: tenant.nom,
-        prenom: tenant.prenom,
-        telephone: tenant.telephone,
-        email: tenant.email,
-        cni: tenant.cni || "",
-        type_piece: tenant.typePiece || "CNI",
-        date_delivrance_piece: tenant.dateDelivrancePiece || null,
-        fonction: tenant.fonction || tenant.profession || "",
-        employeur: tenant.employeur || "",
-        revenu_mensuel: tenant.revenuMensuel || 0,
-        statut: tenant.statut || "À jour",
-        score_solvabilite: tenant.scoreSolvabilite || 85,
-        bien_id: tenant.bienId || null,
-        proprietaire_id: tenant.proprietaireId || null,
-        date_entree:
-          tenant.dateEntree || new Date().toISOString().split("T")[0],
-        date_sortie: tenant.dateSortie || null,
-        loyer_mensuel: tenant.loyerMensuel || 0,
-        arrieres_cumules: tenant.arrieresCumules || 0,
-        jours_retard: tenant.joursRetard || 0,
-        observations: tenant.observations || "",
-      };
-      const { data, error } = await supabase
-        .from("tenants")
-        .insert([record])
-        .select()
-        .single();
-      if (error) throw error;
-      return { success: true, data: mapTenantFromDb(data) };
+      // CRÉATION : la référence est TOUJOURS attribuée par la base.
+      // Toute référence fournie par l'appelant est ignorée : calculée
+      // dans le navigateur, elle ne serait pas garantie unique et ne
+      // respecterait pas forcément le format 4 chiffres (c'était le cas
+      // de l'ancien générateur "LOC-…").
+      let lastUniqueError: any = null;
+
+      for (let attempt = 0; attempt < TENANT_REF_MAX_ATTEMPTS; attempt++) {
+        const record = {
+          agency_id: agencyId,
+          ref: await generateNextTenantRef(agencyId),
+          nom: tenant.nom,
+          prenom: tenant.prenom,
+          telephone: tenant.telephone,
+          email: tenant.email,
+          cni: tenant.cni || "",
+          type_piece: tenant.typePiece || "CNI",
+          date_delivrance_piece: tenant.dateDelivrancePiece || null,
+          fonction: tenant.fonction || tenant.profession || "",
+          employeur: tenant.employeur || "",
+          revenu_mensuel: tenant.revenuMensuel || 0,
+          statut: tenant.statut || "À jour",
+          score_solvabilite: tenant.scoreSolvabilite || 85,
+          bien_id: tenant.bienId || null,
+          proprietaire_id: tenant.proprietaireId || null,
+          date_entree:
+            tenant.dateEntree || new Date().toISOString().split("T")[0],
+          date_sortie: tenant.dateSortie || null,
+          loyer_mensuel: tenant.loyerMensuel || 0,
+          arrieres_cumules: tenant.arrieresCumules || 0,
+          jours_retard: tenant.joursRetard || 0,
+          observations: tenant.observations || "",
+        };
+
+        const { data, error } = await supabase
+          .from("tenants")
+          .insert([record])
+          .select()
+          .single();
+
+        if (!error) return { success: true, data: mapTenantFromDb(data) };
+
+        // Conflit d'unicité (uq_tenant_ref_agency) : un autre utilisateur
+        // a attribué cette référence entre la lecture et l'écriture. On
+        // relit la base et on réessaie avec la suivante.
+        if (!isUniqueViolation(error)) throw error;
+        lastUniqueError = error;
+      }
+
+      throw (
+        lastUniqueError ||
+        new Error("Impossible d'attribuer une référence locataire.")
+      );
     }
   } catch (err: any) {
     return { success: false, error: err.message || "Impossible." };
