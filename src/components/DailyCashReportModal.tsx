@@ -57,6 +57,49 @@ function nombreEnLettres(n: number): string {
   return result.trim();
 }
 
+/**
+ * ============================================================
+ * PROBLÈME 2 — Factures affichées dans le rapport de caisse du jour
+ * ------------------------------------------------------------
+ * Date de référence = date MÉTIER de la facture, par ordre de repli :
+ * `dateFacture` → `dateEmission` → `createdAt`.
+ *
+ * L'ancien filtre exigeait `createdAt` : les factures créées sans date
+ * de création (anciennes données / stockage local) disparaissaient du
+ * rapport alors qu'elles étaient bien émises ce jour-là → tableau vide.
+ *
+ * Une facture n'apparaît que dans le rapport de SA date d'émission,
+ * jamais dans deux journées différentes. Sans aucune date exploitable,
+ * elle n'est rattachée à aucune journée (aucune donnée inventée).
+ * Les totaux d'encaissement / solde de caisse ne dépendent PAS de ce
+ * tableau et ne sont pas modifiés ici.
+ * ============================================================
+ */
+export function filterInvoicesOfDay(
+  invoices: Invoice[],
+  date: string,
+): Invoice[] {
+  const uniqueInvoices = new Map<string, Invoice>();
+  invoices.forEach((invoice) => {
+    let invoiceDate = "";
+    for (const candidate of [
+      invoice.dateFacture,
+      invoice.dateEmission,
+      invoice.createdAt,
+    ]) {
+      const parsed = getCalendarDate(candidate);
+      if (parsed) {
+        invoiceDate = parsed;
+        break;
+      }
+    }
+    if (invoiceDate === date && !uniqueInvoices.has(invoice.id)) {
+      uniqueInvoices.set(invoice.id, invoice);
+    }
+  });
+  return [...uniqueInvoices.values()];
+}
+
 export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
   date,
   cashMovements,
@@ -102,19 +145,10 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
       ),
     [payments],
   );
-  const invoicesDuJour = useMemo(() => {
-    const uniqueInvoices = new Map<string, Invoice>();
-    invoices.forEach((invoice) => {
-      if (
-        invoice.createdAt &&
-        getCalendarDate(invoice.createdAt) === date &&
-        !uniqueInvoices.has(invoice.id)
-      ) {
-        uniqueInvoices.set(invoice.id, invoice);
-      }
-    });
-    return [...uniqueInvoices.values()];
-  }, [invoices, date]);
+  const invoicesDuJour = useMemo(
+    () => filterInvoicesOfDay(invoices, date),
+    [invoices, date],
+  );
   const mouvementsDuJour = useMemo(
     () =>
       cashMovements.filter((movement) => {

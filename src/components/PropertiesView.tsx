@@ -26,6 +26,7 @@ import {
 import {
   Property,
   Owner,
+  Building,
   PropertyType,
   PropertyStatus,
   UserAccount,
@@ -36,6 +37,8 @@ import { createDocumentNumber } from "../lib/documentNumber";
 interface PropertiesViewProps {
   properties: Property[];
   owners: Owner[];
+  /** Immeubles de l'agence (pour le rattachement bien -> immeuble). */
+  buildings?: Building[];
   tenants?: any[];
   currentUser?: UserAccount;
   onAddProperty: (property: Property) => void;
@@ -48,6 +51,7 @@ interface PropertiesViewProps {
 export const PropertiesView: React.FC<PropertiesViewProps> = ({
   properties,
   owners,
+  buildings = [],
   tenants = [],
   currentUser,
   onAddProperty,
@@ -78,6 +82,17 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
   const [superficie, setSuperficie] = useState<number>(110);
   const [tauxGerance, setTauxGerance] = useState<number>(10);
   const [description, setDescription] = useState("");
+
+  // Rattachement optionnel du bien à un immeuble ("" = aucun,
+  // jamais déduit : seul le choix explicite est enregistré).
+  const [buildingId, setBuildingId] = useState<string>("");
+
+  // Immeubles proposés : ceux du propriétaire sélectionné (un
+  // immeuble appartient à un propriétaire). Aucun immeuble =>
+  // champ vide, le bien reste non rattaché.
+  const ownerBuildings = buildings.filter(
+    (b) => b.proprietaireId === proprietaireId,
+  );
 
   // ============================================================
   // 🔒 MATRICE DE PERMISSIONS
@@ -215,6 +230,8 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
       statut: "Vacant",
       proprietaireId: owner.id,
       proprietaireNom: `${owner.prenom} ${owner.nom}`,
+      // "" => undefined => NULL en base : bien non rattaché
+      buildingId: buildingId || undefined,
       tauxCommission: Number(tauxGerance),
       description:
         description ||
@@ -232,6 +249,7 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
     setNom("");
     setAdresse("");
     setDescription("");
+    setBuildingId("");
   };
 
   const handleUpdateSubmit = (e: React.FormEvent) => {
@@ -765,6 +783,41 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
                 </div>
               </div>
 
+              <div>
+                <label className="block text-[11px] font-bold text-[#A8B4C4] uppercase mb-1">
+                  Immeuble de rattachement (optionnel)
+                </label>
+                <select
+                  value={editingProperty.buildingId || ""}
+                  onChange={(e) =>
+                    setEditingProperty({
+                      ...editingProperty,
+                      // "" => undefined => NULL en base : bien non rattaché
+                      buildingId: e.target.value || undefined,
+                    })
+                  }
+                  className="w-full p-2.5 rounded-xl bg-[#1E2E45] border border-[#C9A96E]/20 text-white"
+                >
+                  <option value="">
+                    — Aucun immeuble (bien non rattaché) —
+                  </option>
+                  {buildings
+                    .filter(
+                      (b) => b.proprietaireId === editingProperty.proprietaireId,
+                    )
+                    .map((b) => (
+                      <option key={b.id} value={b.id}>
+                        {b.nom} {b.ref ? `(${b.ref})` : ""}
+                      </option>
+                    ))}
+                </select>
+                <p className="text-[10px] text-[#A8B4C4] mt-1">
+                  Déterminé à la création, modifiable ici : les décaissements
+                  rattachés à ce bien ne s'afficheront que dans le bulletin de
+                  cet immeuble.
+                </p>
+              </div>
+
               <div className="grid grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-bold text-[#C9A96E] uppercase mb-1">
@@ -920,7 +973,13 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
                   </label>
                   <select
                     value={proprietaireId}
-                    onChange={(e) => setProprietaireId(e.target.value)}
+                    onChange={(e) => {
+                      setProprietaireId(e.target.value);
+                      // Le bien et l'immeuble doivent appartenir au
+                      // même propriétaire : on vide le rattachement
+                      // à chaque changement de mandant.
+                      setBuildingId("");
+                    }}
                     className="w-full p-2.5 rounded-xl bg-[#1E2E45] border border-[#C9A96E]/20 text-white focus:outline-none focus:border-[#C9A96E]"
                   >
                     {owners.map((o) => (
@@ -959,6 +1018,36 @@ export const PropertiesView: React.FC<PropertiesViewProps> = ({
                     placeholder="Ex: Almadies, Mermoz, Plateau..."
                   />
                 </div>
+              </div>
+
+              <div>
+                <label className="block text-[11px] font-bold text-[#A8B4C4] uppercase mb-1">
+                  Immeuble de rattachement (optionnel)
+                </label>
+                <select
+                  value={buildingId}
+                  onChange={(e) => setBuildingId(e.target.value)}
+                  className="w-full p-2.5 rounded-xl bg-[#1E2E45] border border-[#C9A96E]/20 text-white focus:outline-none focus:border-[#C9A96E]"
+                >
+                  <option value="">
+                    — Aucun immeuble (bien non rattaché) —
+                  </option>
+                  {ownerBuildings.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.nom} {b.ref ? `(${b.ref})` : ""}
+                    </option>
+                  ))}
+                </select>
+                {ownerBuildings.length === 0 && (
+                  <p className="text-[10px] text-[#A8B4C4] mt-1">
+                    Ce propriétaire n'a pas encore d'immeuble enregistré.
+                  </p>
+                )}
+                <p className="text-[10px] text-[#A8B4C4] mt-1">
+                  Rattachement explicite : une facture de travaux ou une
+                  intervention sur ce bien ne sera imputée qu'au bulletin de
+                  cet immeuble. Laisser vide conserve le bien non rattaché.
+                </p>
               </div>
 
               <div className="grid grid-cols-2 gap-3">

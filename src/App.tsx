@@ -3797,6 +3797,7 @@ export default function App() {
               <LazyPropertiesView
                 properties={scopedProperties}
                 owners={owners}
+                buildings={scopedBuildings}
                 tenants={scopedTenants}
                 currentUser={currentUser}
                 onAddProperty={handleAddProperty}

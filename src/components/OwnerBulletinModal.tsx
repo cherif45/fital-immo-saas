@@ -15,6 +15,7 @@ import {
   AgencySettings,
 } from "../types";
 import { formatNumber, formatDate } from "../lib/utils";
+import { buildDecaissementsLignes } from "../lib/bulletinScope";
 import {
   periodToInputValue,
   periodFromInputValue,
@@ -899,26 +900,33 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
     (m) => m.proprietaireId === owner.id && m.imputableA === "Propriétaire",
   );
 
-  const decaissementsLignes: DecaissementLigne[] = [
-    ...ownerDeductions.map((d) => ({
+  const decaissementsLignes: DecaissementLigne[] = buildDecaissementsLignes({
+    // Déductions propriétaire : pas de bienId dans le modèle → toujours
+    // au niveau du propriétaire, quel que soit l'immeuble affiché.
+    deductions: ownerDeductions.map((d) => ({
       id: d.id,
       libelle: d.libelle,
       montant: d.montant,
-      type: "AUTRE" as const,
     })),
-    ...ownerInvoices.map((inv) => ({
+    invoices: ownerInvoices.map((inv) => ({
       id: inv.id,
       libelle: `${inv.type} ${inv.numero}`,
       montant: inv.total || 0,
-      type: "PROPRIETAIRE" as const,
+      bienId: inv.bienId,
     })),
-    ...ownerMaintenance.map((m) => ({
+    maintenance: ownerMaintenance.map((m) => ({
       id: m.id,
       libelle: m.titre,
       montant: m.coutReel || m.coutEstime || 0,
-      type: "PROPRIETAIRE" as const,
+      bienId: m.bienId,
     })),
-  ];
+    scope: {
+      selectedBuildingId,
+      units: displayUnits,
+      properties: displayProperties,
+      buildings: displayBuildings,
+    },
+  });
 
   const totalDecaissement = decaissementsLignes.reduce(
     (sum, d) => sum + d.montant,

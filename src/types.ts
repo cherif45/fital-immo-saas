@@ -257,6 +257,13 @@ export interface Property {
   adresse: string;
   quartier: string;
   ville: string;
+  /**
+   * Immeuble auquel appartient le bien (colonnes
+   * properties.building_id / buildingId). Optionnel : NULL = bien non
+   * rattaché (jamais déduit). Sert au périmètre « immeuble » des
+   * décaissements du bulletin propriétaire.
+   */
+  buildingId?: string;
   proprietaireId: string;
   proprietaireNom?: string;
   tauxCommission?: number;

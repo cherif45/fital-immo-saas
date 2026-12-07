@@ -3328,6 +3328,10 @@ export async function savePropertyToDb(
       quartier: property.quartier || "Dakar",
       ville: property.ville || "Dakar",
       proprietaire_id: property.proprietaireId,
+      // Rattachement optionnel du bien à un immeuble (migration
+      // 20261206_01). NULL = non démontré : jamais déduit, jamais
+      // écrasé par une valeur devinée.
+      building_id: property.buildingId || null,
       loyer_base: property.loyerBase,
       charges: property.charges || 0,
       tva_applicable: property.tvaApplicable || false,

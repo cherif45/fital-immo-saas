@@ -2058,6 +2058,36 @@ body {
   }
 }
 
+/* ============================================================
+   FIX IMPRESSION — BULLETIN DE VERSEMENT (centrage + pleine largeur)
+   Le wrapper `.fixed` de la modal est un élément FLEX du layout
+   principal : en média print il repasse en position statique et se
+   « shrink-to-fit » (~654px au lieu de 794px), ce qui décale et
+   rogne le bulletin (nom du locataire coupé).
+   Reset des SEULS ancêtres de .bulletin-print-modal (scopé, comme
+   pour .daily-cash-report-modal) : #root, [data-h="app"], wrapper
+   .fixed redeviennent des blocs pleine largeur. Les réglages
+   internes du bulletin (polices, tableaux, en-tête) ne sont pas
+   touchés, la taille du texte n'est pas réduite.
+   ============================================================ */
+@media print {
+  body:has(.bulletin-print-modal) *:has(.bulletin-print-modal) {
+    display: block !important;
+    position: static !important;
+    inset: auto !important;
+    box-sizing: border-box !important;
+    width: 100% !important;
+    max-width: none !important;
+    height: auto !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    transform: none !important;
+    filter: none !important;
+    backdrop-filter: none !important;
+    overflow: visible !important;
+  }
+}
+
 @media screen {
   html.theme-light {
     color-scheme: light;
