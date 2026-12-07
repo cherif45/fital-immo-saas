@@ -312,14 +312,30 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
         {/* Document imprimable */}
         <div className="daily-cash-report-content p-8 bg-white text-neutral-900 overflow-y-auto print:p-4">
           <div className="print-page">
-            {/* En-tête */}
-            <div className="text-center border-b-2 border-neutral-900 pb-3 mb-4">
-              <h1 className="text-xl font-black uppercase tracking-widest text-neutral-900 border-2 border-neutral-900 inline-block px-6 py-2">
-                OPÉRATIONS CAISSE DU JOUR
-              </h1>
-              <div className="text-sm font-bold text-neutral-800 mt-2">{dateFormatee}</div>
-            </div>
-
+            {/* Le rapport est un tableau : l'en-tête (titre + date) est
+                la rangée <thead>. À l'impression, Chromium répète
+                `table-header-group` en tête de CHAQUE page, avec
+                l'espace réservé par la mise en page — jamais de
+                recouvrement, contenu ni perdu ni dupliqué. À l'écran,
+                `display: contents` (voir index.css) rend le tableau
+                transparent : mise en page strictement inchangée. */}
+            <table className="daily-cash-report-table">
+              <thead>
+                <tr>
+                  <th>
+                    {/* En-tête */}
+                    <div className="text-center border-b-2 border-neutral-900 pb-3 mb-4">
+                      <h1 className="text-xl font-black uppercase tracking-widest text-neutral-900 border-2 border-neutral-900 inline-block px-6 py-2">
+                        OPÉRATIONS CAISSE DU JOUR
+                      </h1>
+                      <div className="text-sm font-bold text-neutral-800 mt-2">{dateFormatee}</div>
+                    </div>
+                  </th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <td>
             {/* Loyers Encaissés */}
             <div className="mb-5">
               <div className="font-bold text-sm mb-1">Loyers_Encaissés</div>
@@ -358,7 +374,10 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
                 </tbody>
               </table>
             </div>
-
+                  </td>
+                </tr>
+                <tr>
+                  <td>
             {/* Factures émises : elles ne constituent pas des encaissements. */}
             <div className="mb-5">
               <div className="font-bold text-sm mb-1">
@@ -416,7 +435,10 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
                 </tbody>
               </table>
             </div>
-
+                  </td>
+                </tr>
+                <tr>
+                  <td>
             {/* Encaissement Contrat */}
             <div className="mb-5">
               <div className="font-bold text-sm mb-1">Encaissement Contrat</div>
@@ -424,7 +446,10 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
                 (Aucun encaissement contrat enregistré)
               </div>
             </div>
-
+                  </td>
+                </tr>
+                <tr>
+                  <td>
             {/* Autres Encaissements */}
             <div className="mb-5">
               <div className="font-bold text-sm mb-1">Autres Encaissements</div>
@@ -459,7 +484,10 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
                 </tbody>
               </table>
             </div>
-
+                  </td>
+                </tr>
+                <tr>
+                  <td>
             {/* Décaissements Propriétaire */}
             <div className="mb-5">
               <div className="font-bold text-sm mb-1">Décaissements à la Charge du Propriétaire</div>
@@ -494,7 +522,10 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
                 </tbody>
               </table>
             </div>
-
+                  </td>
+                </tr>
+                <tr>
+                  <td>
             {/* Autres Décaissements */}
             <div className="mb-5">
               <div className="font-bold text-sm mb-1">Autres Décaissements</div>
@@ -529,7 +560,10 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
                 </tbody>
               </table>
             </div>
-
+                  </td>
+                </tr>
+                <tr>
+                  <td>
             {/* Solde */}
             <div className="mt-8">
               <div className="font-bold text-sm mb-2">Solde</div>
@@ -555,7 +589,10 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
                 Arrêté à la somme de : <strong>{nombreEnLettres(soldeCaisse)} Francs CFA</strong>
               </div>
             </div>
-
+                  </td>
+                </tr>
+                <tr>
+                  <td>
             {/* Footer */}
             <div className="mt-10 pt-3 border-t border-neutral-300 text-center text-[9px] text-neutral-500">
               Rapport généré le {new Date().toLocaleDateString('fr-FR')} à{' '}
@@ -564,6 +601,10 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
               <br />
               FITAL-IMMO SAS · RC : SN-DKR-2023.B.12158 · N.I.N.E.A : 0101576352V5
             </div>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
           </div>
         </div>
       </div>

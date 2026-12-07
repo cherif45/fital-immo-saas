@@ -1804,6 +1804,25 @@ body {
 }
 
 
+/* ------------------------------------------------------------
+   RAPPORT CAISSE — MISE EN PAGE ÉCRAN (hors impression)
+   Le rapport est un tableau wrapper (en-tête répété à
+   l'impression, cf. bloc print ci-dessous). À l'écran, chaque
+   niveau du wrapper est `display: contents` : aucune boîte n'est
+   générée, les sections s'affichent exactement comme avant
+   (enfants directs du conteneur) — mise en page inchangée.
+   ------------------------------------------------------------ */
+.daily-cash-report-table,
+.daily-cash-report-table > thead,
+.daily-cash-report-table > tbody,
+.daily-cash-report-table > thead > tr,
+.daily-cash-report-table > tbody > tr,
+.daily-cash-report-table > thead > tr > th,
+.daily-cash-report-table > tbody > tr > td {
+  display: contents;
+}
+
+
 /* FIX IMPRESSION RAPPORT CAISSE JOURNALIERE */
 @media print {
   @page {
@@ -1969,6 +1988,78 @@ body {
        qui débordait / était coupé. */
     page-break-inside: auto !important;
     break-inside: auto !important;
+  }
+
+  /* 1bis — EN-TÊTE RÉPÉTÉ SUR CHAQUE PAGE (pagination du rapport).
+     Le rapport est un tableau wrapper : l'en-tête (titre + date) est
+     sa rangée <thead>, qui porte `table-header-group` — Chromium la
+     répète automatiquement en tête de chaque page imprimée, avec
+     l'espace réservé par la mise en page (aucun recouvrement). Le
+     contenu continue sous l'en-tête : ni perte, ni duplication. */
+  .daily-cash-report-content .daily-cash-report-table {
+    display: table !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    border-collapse: collapse !important;
+    margin: 0 !important;
+    page-break-inside: auto !important;
+    break-inside: auto !important;
+  }
+  .daily-cash-report-content .daily-cash-report-table > thead {
+    display: table-header-group !important;
+  }
+  .daily-cash-report-content .daily-cash-report-table > tbody {
+    display: table-row-group !important;
+  }
+  .daily-cash-report-content .daily-cash-report-table > thead > tr,
+  .daily-cash-report-content .daily-cash-report-table > tbody > tr {
+    display: table-row !important;
+  }
+  .daily-cash-report-content .daily-cash-report-table > thead > tr > th,
+  .daily-cash-report-content .daily-cash-report-table > tbody > tr > td {
+    display: table-cell !important;
+    padding: 0 !important;
+    border: 0 !important;
+    background: transparent !important;
+    vertical-align: top !important;
+    font-weight: inherit !important;
+    text-align: left !important;
+  }
+
+  /* 1ter — NUMÉROTATION « Page X / Y » sur chaque page.
+     Margin box de la PAGE NOMMÉE `cash`, portée par
+     `.daily-cash-report-content` : seules les pages du rapport de
+     caisse portent ce nom — les autres impressions (bulletin,
+     quittances…) n'ont ni margin box ni changement de marges.
+     Format, dimensions et marges A4 (12mm) strictement inchangés ;
+     le texte de la margin box vit dans la marge basse, jamais sur
+     le contenu. */
+  @page cash {
+    @bottom-center {
+      content: "Page " counter(page) " / " counter(pages);
+      font-size: 9pt;
+      color: #111111;
+    }
+  }
+  .daily-cash-report-content {
+    page: cash;
+  }
+
+  /* 1quater — Compensation de marge : les marges ne se collapse pas
+     à travers des cellules (chaque section du rapport est une
+     cellule du tableau wrapper). La frontière « section précédente
+     (mb-5) → Solde (mt-8) » était condensée à 32px dans le flux
+     bloc d'origine ; entre deux cellules elle mesurerait 20+32px.
+     On annule la marge basse de la section qui précède un bloc
+     `.mt-8` : la répartition d'origine est retrouvée à la
+     pixel près (et la hauteur totale du rapport aussi). */
+  .daily-cash-report-content
+    .daily-cash-report-table
+    > tbody
+    > tr:has(+ tr > td > .mt-8)
+    > td
+    > .mb-5 {
+    margin-bottom: 0 !important;
   }
 
   /* Blocs courts (en-tête, synthèse du solde, pied de page) :

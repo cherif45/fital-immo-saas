@@ -12,7 +12,8 @@
  *
  *   npx tsx tests/print/render-harness.tsx
  *
- * Fichiers produits : tests/print/generated/{bulletin,daily-cash}.html
+ * Fichiers produits : tests/print/generated/{bulletin,daily-cash,
+ * daily-cash-long,daily-cash-1page}.html
  * ============================================================
  */
 import fs from "node:fs";
@@ -97,7 +98,7 @@ function appShell(options: {
       ${view}
     </main>
   </div>
-  ${options.modalInsideView ? "" : options.modal}
+${options.modalInsideView ? "" : `  ${options.modal}`}
 </div>`;
 }
 
@@ -431,8 +432,65 @@ function bulletinMarkup(): string {
   );
 }
 
-function dailyCashMarkup(date: string): string {
+function dailyCashMarkup(
+  date: string,
+  options: { long?: boolean; minimal?: boolean } = {},
+): string {
+  // Rapport LONG (≥2 pages imprimées) : chaque opération porte un
+  // marqueur unique (LONG-xx / LONGCM-xx) pour prouver, page par page,
+  // qu'aucune n'est perdue ni dupliquée (Problème 3 — pagination).
+  const long = options.long === true;
+  // Rapport MINIMAL (aucune opération) : c'est le seul format qui
+  // tient sur UNE page A4 (12mm) — il sert à vérifier que le cas
+  // « une seule page » reste intact : titre, « Page 1 / 1 »,
+  // sections et pied de page présents exactement une fois.
+  const minimal = options.minimal === true;
+  const longPayments = long
+    ? Array.from({ length: 30 }, (_, i) => {
+        const n = String(i + 1).padStart(2, "0");
+        return {
+          id: `pay-long-${n}`,
+          ref: `PAY-L${n}`,
+          quittanceNumero: `QUI-L${n}`,
+          locataireId: `tnt-l${n}`,
+          locataireNom: `Locataire LONG-${n}`,
+          bienId: "unit-1",
+          periode: period,
+          statut: "Payé",
+          montantPaye: 100000 + i * 1000,
+          datePaiement: `${date}T0${(i % 9) + 1}:00:00.000Z`,
+          modePaiement: "Espèces",
+          moyenPaiementCode: "ESPECES",
+        };
+      })
+    : [];
+  const longCashMovements = long
+    ? Array.from({ length: 10 }, (_, i) => {
+        const n = String(i + 1).padStart(2, "0");
+        return i % 2 === 0
+          ? {
+              id: `cm-long-e${n}`,
+              type: "ENTREE",
+              categorie: "AUTRE",
+              montant: 5000,
+              description: `Encaissement LONGCM-${n}`,
+              dateOperation: date,
+              createdAt: `${date}T10:00:00.000Z`,
+            }
+          : {
+              id: `cm-long-s${n}`,
+              type: "SORTIE",
+              categorie: "DEPENSE_MENAGE",
+              montant: 2500,
+              description: `Décaissement LONGCM-${n}`,
+              dateOperation: date,
+              createdAt: `${date}T12:00:00.000Z`,
+            };
+      })
+    : [];
+
   const cashMovements = [
+    ...longCashMovements,
     {
       id: "cm-1",
       type: "ENTREE",
@@ -454,6 +512,7 @@ function dailyCashMarkup(date: string): string {
   ] as unknown as CashMovement[];
 
   const dayPayments = [
+    ...longPayments,
     {
       id: "pay-day-1",
       ref: "PAY-2201",
@@ -548,9 +607,10 @@ function dailyCashMarkup(date: string): string {
   return renderToStaticMarkup(
     h(DailyCashReportModal, {
       date,
-      cashMovements,
-      payments: dayPayments,
-      invoices: dayInvoices,
+      // Rapport minimal : aucune opération du jour (cas « une page »).
+      cashMovements: minimal ? [] : cashMovements,
+      payments: minimal ? [] : dayPayments,
+      invoices: minimal ? [] : dayInvoices,
       tenants,
       currentUser,
       onClose: () => {},
@@ -576,6 +636,28 @@ const dailyHtml = pageHtml(
 );
 fs.writeFileSync(path.join(generatedDir, "daily-cash.html"), dailyHtml, "utf8");
 
+// Rapport LONG (≥2 pages imprimées) pour la vérification de pagination
+// : titre répété, numéros de page, opérations ni perdues ni dupliquées.
+const dailyLongHtml = pageHtml(
+  appShell({
+    viewContent: `<div class="bg-[#111C2E] p-6 rounded-2xl border border-white/5 shadow-xl">CONTENU DE LA VUE CAISSE</div>`,
+    modal: dailyCashMarkup(today, { long: true }),
+    modalInsideView: true,
+  }),
+);
+fs.writeFileSync(path.join(generatedDir, "daily-cash-long.html"), dailyLongHtml, "utf8");
+
+// Rapport MINIMAL (aucune opération) : le seul format qui tient sur
+// une seule page A4 — vérification du cas « Page 1 / 1 » intact.
+const daily1PageHtml = pageHtml(
+  appShell({
+    viewContent: `<div class="bg-[#111C2E] p-6 rounded-2xl border border-white/5 shadow-xl">CONTENU DE LA VUE CAISSE</div>`,
+    modal: dailyCashMarkup(today, { minimal: true }),
+    modalInsideView: true,
+  }),
+);
+fs.writeFileSync(path.join(generatedDir, "daily-cash-1page.html"), daily1PageHtml, "utf8");
+
 console.log(
-  `Harnais d'impression généré dans ${generatedDir} (bulletin.html, daily-cash.html) — date du rapport : ${today}`,
+  `Harnais d'impression généré dans ${generatedDir} (bulletin.html, daily-cash.html, daily-cash-long.html, daily-cash-1page.html) — date du rapport : ${today}`,
 );

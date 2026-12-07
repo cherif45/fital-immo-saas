@@ -21,6 +21,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { parsePdfPages, normalizePdfText } from "./pdf-text";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(here, "..", "..");
@@ -317,7 +318,12 @@ async function facturesTableState(page: Page): Promise<TableState> {
       (t.querySelector("thead")?.textContent || "").includes("N° facture"),
     );
     if (!table) return { found: false, rows: [] };
-    const rows = Array.from(table.querySelectorAll("tbody tr"))
+    // `:scope > tbody tr` : on limite aux lignes du CORPS PROPRE du
+    // tableau. Le rapport de caisse est enveloppé dans un tableau
+    // wrapper dont le <tbody> est aussi un ancêtre de ce tableau —
+    // une requête `tbody tr` simple remonterait jusqu'à lui et
+    // compterait la rangée d'en-tête du thead.
+    const rows = Array.from(table.querySelectorAll(":scope > tbody tr"))
       // On ignore la ligne de total et l'état vide : ce ne sont pas des factures.
       .filter((tr) => !(tr.textContent || "").includes("Total facturé"))
       .filter((tr) => !(tr.textContent || "").includes("Aucune facture émise"))
@@ -425,4 +431,232 @@ test("Problème 2 — tableau des factures du rapport de caisse imprimé", async
 
   // Le contenu imprimé reste dans la page.
   expect(print.scrollWidth).toBeLessThanOrEqual(print.clientWidth + 1);
+});
+
+// ============================================================
+// PROBLÈME 3 — Pagination du rapport « Opération caisse du jour »
+// ------------------------------------------------------------
+//  A. Rapport LONG (≥2 pages) : en-tête répété sur chaque page,
+//     numéros « Page X / Y » corrects, opérations ni perdues ni
+//     dupliquées (marqueurs uniques du harnais).
+//  B. Rapport de BASE : contenu du jour intact sur toute la
+//     pagination (factures du jour ×1, veille exclue, solde).
+//  C. Rapport MINIMAL (le plus court possible — aucune opération) :
+//     chaque section et le pied de page exactement une fois, numéros
+//     justes. C'est le cas le plus proche du « une page unique » :
+//     au format A4 (marges 12mm, 1032px de hauteur utile), le
+//     rapport (8 sections fixes + en-tête + solde + pied) mesure
+//     au minimum 1068px — un rapport d'UNE seule page est donc
+//     impossible sans changer le format, et ce déjà avant la correction
+//     (vérifié sur la version d'origine). Le test reste indifférencié
+//     du nombre de pages : s'il n'y en a qu'une, la boucle exige
+//     « Page 1 / 1 » et un contenu intact.
+//  D. Les autres impressions (bulletin) ne reçoivent AUCUNE
+//     numérotation — le margin box est scopé à la page nommée
+//     `cash` du rapport de caisse uniquement.
+// ============================================================
+
+/** Structure du wrapper d'en-tête en média « print ». */
+async function dailyTableStructure(page: Page) {
+  return page.evaluate(() => {
+    const table = document.querySelector(
+      ".daily-cash-report-content .daily-cash-report-table",
+    );
+    if (!table) return null;
+    const thead = table.querySelector(":scope > thead");
+    return {
+      tableDisplay: getComputedStyle(table).display,
+      theadDisplay: thead ? getComputedStyle(thead).display : null,
+      theadText: thead
+        ? (thead.textContent || "").replace(/\s+/g, " ").trim()
+        : null,
+    };
+  });
+}
+
+/** Analyse des numéros de page dans le texte PDF d'une page. */
+function pageNumberOn(raw: string): { current: number; total: number } | null {
+  const m = raw.match(/Page\s*(\d+)\s*\/\s*(\d+)/);
+  return m ? { current: Number(m[1]), total: Number(m[2]) } : null;
+}
+
+test("Problème 3 — rapport de caisse ≥2 pages : en-tête répété + numéros + opérations", async ({
+  page,
+}) => {
+  await page.setViewportSize(A4);
+  await page.goto(`file://${path.join(generatedDir, "daily-cash-long.html")}`);
+  await page.emulateMedia({ media: "print" });
+
+  // Structure : l'en-tête est bien la <thead> d'un tableau à
+  // en-tête répété (la répétition vient de table-header-group).
+  const structure = await dailyTableStructure(page);
+  console.log("  structure (print) :", JSON.stringify(structure));
+  expect(structure, "tableau wrapper .daily-cash-report-table absent").not.toBeNull();
+  expect(structure!.tableDisplay, "wrapper non paginable").toBe("table");
+  expect(structure!.theadDisplay, "thead non répété").toBe("table-header-group");
+  expect(structure!.theadText).toContain("OPÉRATIONS CAISSE DU JOUR");
+
+  const pdfPath = path.join(artifactsDir, "daily-cash-long.pdf");
+  await page.pdf({ path: pdfPath, preferCSSPageSize: true, printBackground: true });
+  const pages = parsePdfPages(fs.readFileSync(pdfPath));
+  console.log(`  rapport long : ${pages.length} page(s)`);
+  expect(pages.length, "le rapport long doit tenir sur ≥2 pages").toBeGreaterThanOrEqual(2);
+
+  // 1. Titre centré répété + 2. numéro correct sur CHAQUE page.
+  const total = pages.length;
+  pages.forEach((raw, i) => {
+    const n = normalizePdfText(raw);
+    expect(n, `titre absent de la page ${i + 1}`).toContain(
+      "OPÉRATIONSCAISSEDUJOUR",
+    );
+    const num = pageNumberOn(raw);
+    expect(
+      num,
+      `numéro « Page X / Y » absent de la page ${i + 1} (début de page : ${JSON.stringify(raw.slice(0, 80))})`,
+    ).not.toBeNull();
+    expect(num!.current, `numéro de page courant faux (page ${i + 1})`).toBe(i + 1);
+    expect(num!.total, `nombre total de pages faux (page ${i + 1})`).toBe(total);
+  });
+
+  // 3. Opérations ni perdues ni dupliquées : chaque marqueur unique
+  //    du harnais long apparaît EXACTEMENT une fois dans tout le PDF.
+  const allNorm = normalizePdfText(pages.join("\n"));
+  const markers: string[] = [];
+  for (let i = 1; i <= 30; i++) markers.push(`LONG-${String(i).padStart(2, "0")}`);
+  for (let i = 1; i <= 10; i++) markers.push(`LONGCM-${String(i).padStart(2, "0")}`);
+  for (const marker of markers) {
+    const count = allNorm.split(marker).length - 1;
+    expect(count, `marqueur ${marker} : ${count} occurrence(s), attendu 1`).toBe(1);
+  }
+
+  // Sections de synthèse toujours présentes (aucune perdue).
+  expect(allNorm).toContain("SoldeCaisse");
+  expect(allNorm).toContain("AutresEncaissements");
+  expect(allNorm).toContain("AutresDécaissements");
+});
+
+test("Problème 3 — rapport de base : contenu du jour intact sur toute la pagination", async ({
+  page,
+}) => {
+  await page.setViewportSize(A4);
+  await page.goto(`file://${path.join(generatedDir, "daily-cash.html")}`);
+  await page.emulateMedia({ media: "print" });
+
+  const pdfPath = path.join(artifactsDir, "daily-cash-base.pdf");
+  await page.pdf({ path: pdfPath, preferCSSPageSize: true, printBackground: true });
+  const pages = parsePdfPages(fs.readFileSync(pdfPath));
+  console.log(`  rapport de base : ${pages.length} page(s)`);
+  expect(pages.length).toBeGreaterThanOrEqual(1);
+
+  // Titre répété + numéro correct sur CHAQUE page (quel que soit
+  // le nombre de pages du rapport de base).
+  const total = pages.length;
+  pages.forEach((raw, i) => {
+    const n = normalizePdfText(raw);
+    expect(n, `titre absent de la page ${i + 1}`).toContain(
+      "OPÉRATIONSCAISSEDUJOUR",
+    );
+    const num = pageNumberOn(raw);
+    expect(num, `numéro absent de la page ${i + 1}`).not.toBeNull();
+    expect(num!.current, `numéro de page courant faux (page ${i + 1})`).toBe(i + 1);
+    expect(num!.total, `total de pages faux (page ${i + 1})`).toBe(total);
+  });
+
+  const all = normalizePdfText(pages.join("\n"));
+
+  // Les 3 factures du jour, chacune EXACTEMENT une fois (ni perte,
+  // ni duplication) ; la facture de la veille reste exclue.
+  for (const ref of ["FAC-2026-0151", "FAC-2026-0152", "FAC-2026-0153"]) {
+    const count = all.split(ref).length - 1;
+    expect(count, `${ref} : ${count} occurrence(s), attendu 1`).toBe(1);
+  }
+  expect(all).not.toContain("FAC-2026-0149");
+  // Encaissements, synthèse et pied de page intacts.
+  expect(all).toContain("AïssatouNdiaye");
+  expect(all).toContain("SoldeCaisse");
+  expect(all).toContain("Rapportgénéréle");
+  expect(all).toContain("FITAL-IMMOSAS");
+});
+
+test("Problème 3 — rapport minimal (le plus court) : contenu intact partout", async ({
+  page,
+}) => {
+  await page.setViewportSize(A4);
+  await page.goto(`file://${path.join(generatedDir, "daily-cash-1page.html")}`);
+  await page.emulateMedia({ media: "print" });
+
+  const pdfPath = path.join(artifactsDir, "daily-cash-minimal.pdf");
+  await page.pdf({ path: pdfPath, preferCSSPageSize: true, printBackground: true });
+  const pages = parsePdfPages(fs.readFileSync(pdfPath));
+  console.log(`  rapport minimal : ${pages.length} page(s)`);
+  expect(pages.length).toBeGreaterThanOrEqual(1);
+
+  // Titre + numéro sur chaque page. Si le rapport tient sur une
+  // seule page, cette boucle exige « Page 1 / 1 » et le titre ;
+  // sinon « Page i / N » sur chacune.
+  const total = pages.length;
+  pages.forEach((raw, i) => {
+    const n = normalizePdfText(raw);
+    expect(n, `titre absent de la page ${i + 1}`).toContain(
+      "OPÉRATIONSCAISSEDUJOUR",
+    );
+    const num = pageNumberOn(raw);
+    expect(num, `numéro absent de la page ${i + 1}`).not.toBeNull();
+    expect(num!.current, `numéro de page courant faux (page ${i + 1})`).toBe(i + 1);
+    expect(num!.total, `total de pages faux (page ${i + 1})`).toBe(total);
+  });
+
+  // Chaque section, la synthèse et le pied de page : EXACTEMENT
+  // une fois dans tout le PDF — ni perte, ni duplication.
+  const all = normalizePdfText(pages.join("\n"));
+  const once = [
+    "Loyers_Encaissés",
+    // NB : l'état vide des loyers (« Aucun encaissement ») n'est pas
+    // listé — la note du bloc Contrat (« Aucun encaissement
+    // contrat… ») contient la même phrase normalisée.
+    "Aucunefactureémise",
+    "EncaissementContrat",
+    "AutresEncaissements",
+    "DécaissementsàlaCharge",
+    "AutresDécaissements",
+    "SoldeCaisse",
+    // « Arrêté à la somme de » — marqueur ASCII (« la somme de »)
+    // pour éviter tout écart d'accentuation texte/PDF.
+    "lasommede",
+    "Rapportgénéréle",
+    "FITAL-IMMOSAS",
+  ];
+  for (const marker of once) {
+    const count = all.split(marker).length - 1;
+    expect(count, `marqueur ${marker} : ${count} occurrence(s), attendu 1`).toBe(1);
+  }
+  // Le titre, lui, doit être présent une fois PAR page.
+  const titleCount = all.split("OPÉRATIONSCAISSEDUJOUR").length - 1;
+  expect(titleCount, "titre : présence par page incohérente").toBe(total);
+});
+
+test("Problème 3 — les autres impressions ne reçoivent aucune numérotation", async ({
+  page,
+}) => {
+  await page.setViewportSize(A4);
+  await page.goto(`file://${path.join(generatedDir, "bulletin.html")}`);
+  await page.emulateMedia({ media: "print" });
+
+  const pdfPath = path.join(artifactsDir, "bulletin-pagination.pdf");
+  await page.pdf({ path: pdfPath, preferCSSPageSize: true, printBackground: true });
+  const pages = parsePdfPages(fs.readFileSync(pdfPath));
+  const all = pages.join("\n");
+  console.log(`  bulletin : ${pages.length} page(s)`);
+
+  // Aucun margin box de numérotation sur le bulletin (la margin box
+  // vit dans la page nommée `cash`, propre au rapport de caisse).
+  expect(
+    all,
+    "le bulletin a reçu une numérotation de page ajoutée",
+  ).not.toMatch(/Page\s*\d+\s*\/\s*\d+/);
+
+  // Le bulletin reste bien imprimé (contenu présent — le bulletin
+  // est composé en MAJUSCULES : « AÏSSATOUNDIAYE »).
+  expect(pages.length).toBeGreaterThanOrEqual(1);
+  expect(normalizePdfText(all)).toContain("AÏSSATOUNDIAYE");
 });
