@@ -25,6 +25,8 @@ import {
 import {
   Invoice,
   Property,
+  Building as BuildingRecord,
+  Unit,
   Owner,
   Tenant,
   InvoiceMaterialItem,
@@ -35,11 +37,20 @@ import {
   numberToWordsFrench,
 } from "../lib/calculations/financial";
 import { formatNumber, formatDate } from "../lib/utils";
+import {
+  buildBienOptions,
+  grouperBienOptions,
+  resolverBien,
+} from "../lib/bienOptions";
 import { PrintHeader } from "./PrintHeader";
 
 interface InvoicesViewProps {
   invoices: Invoice[];
   properties: Property[];
+  /** Immeubles transmis par `App.tsx` (Anomalie 4). */
+  buildings: BuildingRecord[];
+  /** Logements / unités transmis par `App.tsx` (Anomalie 4). */
+  units: Unit[];
   owners: Owner[];
   tenants: Tenant[];
   settings: AgencySettings | null;
@@ -49,6 +60,8 @@ interface InvoicesViewProps {
 export function InvoicesView({
   invoices,
   properties,
+  buildings = [],
+  units = [],
   owners,
   tenants,
   settings,
@@ -62,12 +75,34 @@ export function InvoicesView({
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
 
+  // Catalogue complet des biens sélectionnables (Anomalie 4) :
+  // immeubles + logements + biens indépendants / rattachés.
+  const bienCatalogue = { buildings, units, properties, tenants };
+  const bienOptions = buildBienOptions(bienCatalogue);
+  const bienGroupes = grouperBienOptions(bienOptions);
+  /** Id retenu à l'ouverture : le premier bien, comme avant. */
+  const premierBienId = properties[0]?.id || bienOptions[0]?.id || "";
+  /** Résolution du bien sélectionné ( propriétaire + locataire ). */
+  const resoudreBien = (bienId: string) =>
+    resolverBien(bienCatalogue, bienId) ||
+    (bienOptions.length > 0
+      ? resolverBien(bienCatalogue, bienOptions[0].id)
+      : null);
+
   // Standard Invoice Form State
   const [type, setType] = useState<
     "Adhésion" | "Travaux" | "Frais de dossier" | "Autre"
   >("Adhésion");
-  const [targetOwnerId, setTargetOwnerId] = useState(owners[0]?.id || "");
-  const [targetBienNom, setTargetBienNom] = useState(properties[0]?.nom || "");
+  const [targetOwnerId, setTargetOwnerId] = useState(
+    owners.find(
+      (o) =>
+        o.id ===
+        resolverBien(bienCatalogue, premierBienId)?.proprietaireId,
+    )?.id ||
+      owners[0]?.id ||
+      "",
+  );
+  const [targetBienId, setTargetBienId] = useState(premierBienId);
   const [description, setDescription] = useState(
     "Frais d'adhésion & mandat de gestion locative",
   );
@@ -76,7 +111,7 @@ export function InvoicesView({
   const [notes, setNotes] = useState("Mandat de gérance exclusif");
 
   // Travaux & Réparations Form State
-  const [travauxBienId, setTravauxBienId] = useState(properties[0]?.id || "");
+  const [travauxBienId, setTravauxBienId] = useState(premierBienId);
   const [travauxNature, setTravauxNature] = useState("Plomberie & Sanitaire");
   const [travauxDescription, setTravauxDescription] = useState(
     "Remplacement robinetterie et réparation fuite d'eau",
@@ -120,13 +155,20 @@ export function InvoicesView({
   ]);
 
   // Dynamic linking: find corresponding tenant and owner for selected property
-  const selectedProperty =
-    properties.find((p) => p.id === travauxBienId) || properties[0];
-  const associatedTenant =
-    tenants.find((t) => t.bienId === selectedProperty?.id) ||
-    tenants.find((t) => t.bienNom === selectedProperty?.nom);
+  const selectedBien = resoudreBien(travauxBienId);
+  const associatedTenant = selectedBien?.locataireId
+    ? tenants.find((t) => t.id === selectedBien.locataireId)
+    : undefined;
+  const associatedTenantNom =
+    selectedBien?.locataireNom ||
+    (associatedTenant
+      ? `${associatedTenant.prenom} ${associatedTenant.nom}`.trim()
+      : undefined);
   const associatedOwner =
-    owners.find((o) => o.id === selectedProperty?.proprietaireId) || owners[0];
+    owners.find((o) => o.id === selectedBien?.proprietaireId) || owners[0];
+  /** Bien choisi dans le formulaire « Facture Mandat / Autre ». */
+  const targetBien = resoudreBien(targetBienId);
+  const targetBienNom = targetBien?.bienNom || "";
 
   const handleAddMaterialRow = () => {
     const newItem: InvoiceMaterialItem = {
@@ -199,6 +241,8 @@ export function InvoicesView({
       type,
       proprietaireId: owner?.id,
       proprietaireNom: owner ? `${owner.prenom} ${owner.nom}` : "Propriétaire",
+      // Identifiant STABLE du bien + libellé (Anomalie 4).
+      bienId: targetBien?.bienId,
       bienNom: targetBienNom,
       dateFacture: new Date().toISOString().split("T")[0],
       dateEcheance: new Date(Date.now() + 15 * 86400000)
@@ -237,7 +281,7 @@ export function InvoicesView({
   const handleCreateTravauxInvoice = async (e: React.FormEvent) => {
     e.preventDefault();
     if (isSaving) return;
-    if (!selectedProperty || !associatedOwner) return;
+    if (!selectedBien || !associatedOwner) return;
 
     setIsSaving(true);
     setSaveError(null);
@@ -247,12 +291,12 @@ export function InvoicesView({
       type: "Travaux",
       proprietaireId: associatedOwner.id,
       proprietaireNom: `${associatedOwner.prenom} ${associatedOwner.nom}`,
-      locataireId: associatedTenant?.id,
-      locataireNom: associatedTenant
-        ? `${associatedTenant.prenom} ${associatedTenant.nom}`
-        : "Locataire occupant",
-      bienId: selectedProperty.id,
-      bienNom: selectedProperty.nom,
+      locataireId: selectedBien.locataireId,
+      locataireNom: associatedTenantNom || "Locataire occupant",
+      // Identifiant STABLE du bien (jamais le nom) : permet au
+      // bulletin de rattacher le décaissement au bon immeuble.
+      bienId: selectedBien.bienId,
+      bienNom: selectedBien.bienNom,
       natureTravaux: travauxNature,
       materiels: materiels.filter((m) => m.designation.trim() !== ""),
       mainOeuvre: Number(mainOeuvre) || 0,
@@ -282,7 +326,7 @@ export function InvoicesView({
           montant: Number(mainOeuvre) || 0,
         },
       ],
-      notes: `Intervention de travaux chez ${associatedTenant ? `${associatedTenant.prenom} ${associatedTenant.nom}` : "le locataire"}. Imputation comptable sur le bulletin de versement du propriétaire ${associatedOwner.prenom} ${associatedOwner.nom}.`,
+      notes: `Intervention de travaux chez ${associatedTenantNom || "le locataire"}. Imputation comptable sur le bulletin de versement du propriétaire ${associatedOwner.prenom} ${associatedOwner.nom}.`,
     };
 
     try {
@@ -500,10 +544,18 @@ export function InvoicesView({
                       required
                       className="w-full p-2.5 rounded-xl bg-[#0F1B2D] border border-[#C9A96E]/30 text-white font-semibold"
                     >
-                      {properties.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.nom} ({p.quartier})
-                        </option>
+                      {bienGroupes.length === 0 && (
+                        <option value="">Aucun bien disponible</option>
+                      )}
+                      {bienGroupes.map((groupe) => (
+                        <optgroup key={groupe.groupe} label={groupe.groupe}>
+                          {groupe.options.map((option) => (
+                            <option key={option.id} value={option.id}>
+                              {option.nom}
+                              {option.detail ? ` (${option.detail})` : ""}
+                            </option>
+                          ))}
+                        </optgroup>
                       ))}
                     </select>
                   </div>
@@ -513,9 +565,7 @@ export function InvoicesView({
                       Locataire Bénéficiaire
                     </label>
                     <div className="p-2.5 rounded-xl bg-[#0F1B2D] border border-[#C9A96E]/20 text-white truncate font-medium">
-                      {associatedTenant
-                        ? `${associatedTenant.prenom} ${associatedTenant.nom}`
-                        : "Logement vacant"}
+                      {associatedTenantNom || "Logement vacant"}
                     </div>
                   </div>
 
@@ -933,14 +983,35 @@ export function InvoicesView({
                   Bien Immobilier Concerné
                 </label>
                 <select
-                  value={targetBienNom}
-                  onChange={(e) => setTargetBienNom(e.target.value)}
+                  value={targetBien?.bienId || ""}
+                  onChange={(e) => {
+                    const bienId = e.target.value;
+                    setTargetBienId(bienId);
+                    // Resynchroniser le propriétaire destinataire sur
+                    // le bien sélectionné (Anomalie 4).
+                    const proprietaireId =
+                      resolverBien(bienCatalogue, bienId)?.proprietaireId;
+                    if (
+                      proprietaireId &&
+                      owners.some((o) => o.id === proprietaireId)
+                    ) {
+                      setTargetOwnerId(proprietaireId);
+                    }
+                  }}
                   className="w-full px-3.5 py-2 bg-[#0A111D] border border-[var(--border-primary)] rounded-xl text-xs text-[#F0EDE8] focus:border-[#C9A96E] focus:outline-none"
                 >
-                  {properties.map((p) => (
-                    <option key={p.id} value={p.nom}>
-                      {p.nom} ({p.quartier})
-                    </option>
+                  {bienGroupes.length === 0 && (
+                    <option value="">Aucun bien disponible</option>
+                  )}
+                  {bienGroupes.map((groupe) => (
+                    <optgroup key={groupe.groupe} label={groupe.groupe}>
+                      {groupe.options.map((option) => (
+                        <option key={option.id} value={option.id}>
+                          {option.nom}
+                          {option.detail ? ` (${option.detail})` : ""}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               </div>

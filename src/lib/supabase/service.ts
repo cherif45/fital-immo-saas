@@ -5328,6 +5328,37 @@ export async function getOwnerBulletinData(
 }
 
 // ============================================================
+// Charges propri?taire (collection `owner_charges`)
+// ------------------------------------------------------------
+// Charge ?t?t? du bulletin propri?taire (Anomalie 2) : lecture
+// directe de la collection existante, avec filtrage STRICT par
+// agence et par propri?taire. Aucune modification de donn?e.
+// ============================================================
+export async function getOwnerCharges(
+  agencyId: string,
+  ownerId: string,
+): Promise<OwnerCharge[]> {
+  if (!agencyId || !ownerId) return [];
+  if (!supabase) return [];
+  try {
+    const { data, error } = await supabase
+      .from("owner_charges")
+      .select("*")
+      .eq("agency_id", agencyId)
+      .eq("proprietaire_id", ownerId)
+      .order("date_charge", { ascending: false });
+    if (error) throw error;
+    return (data || []).map(mapOwnerChargeFromDb);
+  } catch (e) {
+    console.warn(
+      "getOwnerCharges:",
+      e instanceof Error ? e.message : e,
+    );
+    return [];
+  }
+}
+
+// ============================================================
 // RPC : Activit? quotidienne (calendrier Dashboard)
 // ============================================================
 export interface DailyActivity {

@@ -87,6 +87,12 @@ export interface DecaissementSource {
   montant: number;
   /** Bien rattaché éventuel (Property.id ou Unit.id). */
   bienId?: string;
+  /**
+   * Référence du document d'origine (ref de facture, référence de la
+   * charge…). Sert à éviter de compter deux fois une même opération
+   * déjà portée par une autre ligne du bulletin.
+   */
+  documentRef?: string;
 }
 
 export interface DecaissementLigne {
@@ -99,22 +105,50 @@ export interface DecaissementLigne {
 /**
  * Construit les lignes de décaissement du bulletin en appliquant le
  * périmètre immeuble aux opérations rattachées à un bien.
- * Les déductions propriétaire sont toujours incluses (niveau propriétaire).
+ * Les déductions propriétaire sont toujours incluses (niveau
+ * propriétaire), de même que les charges propriétaire (Anomalie 2),
+ * qui n'ont pas de `bienId` dans le modèle.
+ *
+ * Garde-fous anti-duplication :
+ *   - une facture déjà comptabilisée par une charge propriétaire
+ *     (même `documentRef` / référence) n'est pas ajoutée une seconde
+ *     fois ;
+ *   - aucune opération n'apparaît deux fois dans le résultat.
  */
 export function buildDecaissementsLignes(args: {
   deductions: DecaissementSource[];
   invoices: DecaissementSource[];
   maintenance: DecaissementSource[];
+  /** Charges propriétaire du bulletin (collection `owner_charges`). */
+  charges?: DecaissementSource[];
   scope: BuildingScope;
 }): DecaissementLigne[] {
-  return [
+  const charges = args.charges || [];
+
+  // Références de documents déjà portées par une charge propriétaire.
+  const refsCouvertes = new Set<string>();
+  charges.forEach((charge) => {
+    const ref = (charge.documentRef || "").trim();
+    if (ref) refsCouvertes.add(ref);
+  });
+
+  const lignes: DecaissementLigne[] = [
     ...args.deductions.map((d) => ({
       id: d.id,
       libelle: d.libelle,
       montant: d.montant,
       type: "AUTRE" as const,
     })),
+    ...charges.map((c) => ({
+      id: c.id,
+      libelle: c.libelle,
+      montant: c.montant,
+      type: "AUTRE" as const,
+    })),
     ...args.invoices
+      // Une facture de travaux qui a déjà généré une charge
+      // propriétaire n'est jamais comptée deux fois.
+      .filter((inv) => !refsCouvertes.has((inv.documentRef || "").trim()))
       .filter((inv) => isInBuildingScope(inv.bienId, args.scope))
       .map((inv) => ({
         id: inv.id,
@@ -131,4 +165,12 @@ export function buildDecaissementsLignes(args: {
         type: "PROPRIETAIRE" as const,
       })),
   ];
+
+  // Aucune ligne ne doit apparaître deux fois (même opération).
+  const vus = new Set<string>();
+  return lignes.filter((ligne) => {
+    if (vus.has(ligne.id)) return false;
+    vus.add(ligne.id);
+    return true;
+  });
 }

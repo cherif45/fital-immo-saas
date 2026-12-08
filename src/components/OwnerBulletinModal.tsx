@@ -10,19 +10,27 @@ import {
   Invoice,
   MaintenanceTicket,
   OwnerDeduction,
+  OwnerCharge,
   BulletinVersement,
   UserAccount,
   AgencySettings,
 } from "../types";
 import { formatNumber, formatDate } from "../lib/utils";
 import { buildDecaissementsLignes } from "../lib/bulletinScope";
+import { selectionnerArrieres, type LigneArriere } from "../lib/bulletinArrieres";
+import {
+  selectChargesBulletin,
+  referencesChargesCouvertes,
+} from "../lib/bulletinCharges";
 import {
   periodToInputValue,
   periodFromInputValue,
-  isPeriodBefore,
 } from "../lib/period";
 import { UserSignatureBlock } from "./UserSignatureBlock";
-import { getOwnerBulletinData } from "../lib/supabase/service";
+import {
+  getOwnerBulletinData,
+  getOwnerCharges,
+} from "../lib/supabase/service";
 import { useAgencySettings } from "../hooks/useAgencySettings";
 
 interface OwnerBulletinModalProps {
@@ -35,6 +43,12 @@ interface OwnerBulletinModalProps {
   invoices: Invoice[];
   maintenance: MaintenanceTicket[];
   deductions: OwnerDeduction[];
+  /**
+   * Charges propriétaire transmises par `App.tsx` (collection
+   * `owner_charges`). Serves de repli lorsque la lecture Supabase
+   * directe n'est pas disponible (mode local).
+   */
+  ownerCharges?: OwnerCharge[];
   selectedPeriod: string;
   currentUser?: UserAccount | null;
   settings?: AgencySettings | null;
@@ -254,6 +268,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
   invoices,
   maintenance,
   deductions,
+  ownerCharges = [],
   selectedPeriod,
   currentUser,
   settings,
@@ -277,6 +292,10 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
   );
   const [serverOwnerUnits, setServerOwnerUnits] = useState<Unit[]>([]);
   const [serverOwnerTenants, setServerOwnerTenants] = useState<Tenant[]>([]);
+  // Charges propriétaire (Anomalie 2) : null = pas encore chargé.
+  const [serverOwnerCharges, setServerOwnerCharges] = useState<
+    OwnerCharge[] | null
+  >(null);
   const [bulletinDataStatus, setBulletinDataStatus] = useState<
     "loading" | "server" | "local" | "error"
   >(currentUser?.agencyId ? "loading" : "local");
@@ -381,6 +400,31 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
     };
   }, [currentUser?.agencyId, owner?.id, paymentRefreshKey]);
 
+  // Charges propriétaire (Anomalie 2) : lecture de la collection
+  // `owner_charges` avec filtrage strict agence + propriétaire.
+  // En échec ou en mode local, on retombe sur la prop `ownerCharges`.
+  React.useEffect(() => {
+    if (!currentUser?.agencyId || !owner?.id) {
+      setServerOwnerCharges(null);
+      return;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const charges = await getOwnerCharges(
+          currentUser.agencyId,
+          owner.id,
+        );
+        if (!cancelled) setServerOwnerCharges(charges);
+      } catch {
+        if (!cancelled) setServerOwnerCharges(null);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [currentUser?.agencyId, owner?.id, paymentRefreshKey]);
+
   const displayPayments =
     bulletinDataStatus === "server"
       ? serverPayments
@@ -411,6 +455,14 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
       : bulletinDataStatus === "local"
         ? tenants
         : [];
+
+  // Charges propriétaire à afficher : source Supabase si elle a
+  // effectivement retourné des lignes, sinon les charges transmises
+  // par App.tsx (repli en mode local ou en cas d'échec de lecture).
+  const displayOwnerCharges: OwnerCharge[] =
+    serverOwnerCharges !== null && serverOwnerCharges.length > 0
+      ? serverOwnerCharges
+      : ownerCharges;
 
   const [showDeductionForm, setShowDeductionForm] = useState(false);
   const [deductionLibelle, setDeductionLibelle] = useState("");
@@ -833,32 +885,36 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
     }, [detailsBulletin]);
 
   const arrieresData: ArriereLigne[] = useMemo(() => {
-    const ownerPaymentsOtherPeriod = displayPayments.filter((p) => {
-      if (p.proprietaireId !== owner.id) return false;
-      if (p.statut !== "Payé") return false;
-      // Un paiement de la période du bulletin appartient à la rubrique
-      // des loyers, pas aux arriérés.
-      if (isSamePeriod(p.periode, bulletinPeriod)) return false;
-      // 🚫 Exclure les AVANCES : seules les périodes strictement
-      //    antérieures à la période du bulletin alimentent les arriérés.
-      //    (gère les changements d'année et les mois accentués)
-      if (!isPeriodBefore(p.periode, bulletinPeriod)) return false;
-      const ownsUnit = ownerUnits.some((u) => u.id === p.bienId);
-      const ownsProp = ownerProperties.some((pr) => pr.id === p.bienId);
-      return ownsUnit || ownsProp;
-    });
+    // Anomalie 3 : seuls les loyers des périodes antérieures qui
+    // présentent encore un solde RÉELLEMENT impayé figurent ici.
+    // Un paiement intégralement réglé est exclu, un paiement partiel
+    // n'apparaît que pour son solde restant, et les périodes futures
+    // (avances) ne sont jamais des arriérés. Voir `bulletinArrieres`.
+    const biensDuProprietaire: Array<string | undefined> = [
+      ...ownerUnits.map((u) => u.id),
+      ...ownerProperties.map((pr) => pr.id),
+    ];
+    const impayes: Array<LigneArriere<Payment>> = selectionnerArrieres(
+      displayPayments,
+      {
+        periodeBulletin: bulletinPeriod,
+        proprietaireId: owner.id,
+        biens: biensDuProprietaire,
+      },
+    );
 
-    return ownerPaymentsOtherPeriod.map((p) => {
-      const montantPaye = p.montantPaye || 0;
-      const net = Math.round(montantPaye * (1 - tauxCommission / 100));
+    return impayes.map(({ paiement: p, montantDu }) => {
       const tenantRef = displayTenants.find((t) => t.id === p.locataireId)?.ref;
       return {
         id: p.id,
         locataire: p.locataireNom,
         ref: tenantRef || "—",
-        reglement: montantPaye,
-        arrieres: 0,
-        net,
+        // Le loyer de la période du bulletin est déjà crédité dans la
+        // rubrique des loyers courants : on ne crédite JAMAIS un
+        // règlement antérieur (ce serait un double paiement).
+        reglement: 0,
+        arrieres: montantDu,
+        net: 0,
         observations: getObservationPeriode(p.periode),
       };
     });
@@ -869,7 +925,6 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
     ownerProperties,
     displayTenants,
     bulletinPeriod,
-    tauxCommission,
   ]);
 
   /** Montant net réellement affiché pour une ligne d'arriérés. */
@@ -884,6 +939,11 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
     arrieresPersonnalises[a.id]?.observations ?? a.observations;
 
   const totalArrieres = arrieresData.reduce((sum, a) => sum + a.reglement, 0);
+  /** Somme des soldes réellement impayés (colonne « Arriérés »). */
+  const totalArrieresDu = arrieresData.reduce(
+    (sum, a) => sum + a.arrieres,
+    0,
+  );
   const totalArrieresNet = arrieresData.reduce(
     (sum, a) => sum + getArriereNet(a),
     0,
@@ -900,6 +960,21 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
     (m) => m.proprietaireId === owner.id && m.imputableA === "Propriétaire",
   );
 
+  // Charges propriétaire du bulletin (Anomalie 2) : strictement du
+  // propriétaire, de la période du bulletin, et validées.
+  const ownerChargesBulletin = selectChargesBulletin(displayOwnerCharges, {
+    proprietaireId: owner.id,
+    periodeBulletin: bulletinPeriod,
+  });
+  // Références de factures déjà comptabilisées par une charge :
+  // ces factures ne doivent PAS être ajoutées une seconde fois.
+  const refsChargesCouvertes = referencesChargesCouvertes(
+    ownerChargesBulletin,
+  );
+  const ownerInvoicesACouvrir = ownerInvoices.filter(
+    (inv) => !refsChargesCouvertes.has((inv.ref || "").trim()),
+  );
+
   const decaissementsLignes: DecaissementLigne[] = buildDecaissementsLignes({
     // Déductions propriétaire : pas de bienId dans le modèle → toujours
     // au niveau du propriétaire, quel que soit l'immeuble affiché.
@@ -908,11 +983,20 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
       libelle: d.libelle,
       montant: d.montant,
     })),
-    invoices: ownerInvoices.map((inv) => ({
+    // Charges propriétaire validées de la période (collection
+    // `owner_charges`), affichées en décaissements.
+    charges: ownerChargesBulletin.map((c) => ({
+      id: c.id,
+      libelle: c.libelle,
+      montant: c.montant || 0,
+      documentRef: c.referenceDocument,
+    })),
+    invoices: ownerInvoicesACouvrir.map((inv) => ({
       id: inv.id,
       libelle: `${inv.type} ${inv.numero}`,
       montant: inv.total || 0,
       bienId: inv.bienId,
+      documentRef: inv.ref,
     })),
     maintenance: ownerMaintenance.map((m) => ({
       id: m.id,
@@ -1373,7 +1457,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
           )}
 
           {/* TABLEAU 2 : LOCATAIRES */}
-          <table className="w-full text-[11px] border-collapse mb-3">
+          <table className="w-full text-[11px] border-collapse mb-3 print:table-fixed">
             <thead>
               <tr className="bg-neutral-200">
                 <th className="p-2 border border-neutral-700 text-left font-bold w-[180px]">
@@ -1382,7 +1466,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                 <th className="p-2 border border-neutral-700 text-left font-bold w-[70px]">
                   Ref
                 </th>
-                <th className="p-2 border border-neutral-700 text-left font-bold">
+                <th className="p-2 border border-neutral-700 text-left font-bold print:w-[120px]">
                   Bien Loué
                 </th>
                 <th className="p-2 border border-neutral-700 text-right font-bold w-[90px]">
@@ -1418,7 +1502,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                     <td className="p-2 border border-neutral-700 font-mono whitespace-normal break-all">
                       {l.locataireRef}
                     </td>
-                    <td className="p-2 border border-neutral-700">
+                    <td className="p-2 border border-neutral-700 whitespace-normal [overflow-wrap:anywhere]">
                       {l.unitNom}
                     </td>
                     <td className="p-2 border border-neutral-700 text-right font-mono">
@@ -1680,7 +1764,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                     {formatNumber(totalArrieres)}
                   </td>
                   <td className="p-2 border border-neutral-700 text-right font-mono">
-                    0
+                    {formatNumber(totalArrieresDu)}
                   </td>
                   <td className="p-2 border border-neutral-700 text-right font-mono">
                     {formatNumber(totalArrieresNet)}

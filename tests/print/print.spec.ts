@@ -660,3 +660,122 @@ test("Problème 3 — les autres impressions ne reçoivent aucune numérotation"
   expect(pages.length).toBeGreaterThanOrEqual(1);
   expect(normalizePdfText(all)).toContain("AÏSSATOUNDIAYE");
 });
+
+// ============================================================
+// ANOMALIE 1 — Colonne « Bien Loué » : le nom d'un bien long
+// faisait déborder le tableau des locataires et coupait les
+// colonnes (Loyer / Net / Observations) à l'impression.
+// ============================================================
+const BIEN_LONG =
+  "AppartementTresLongSansEspaceAvecDesMentionsSupplementairesPourForcerLeDebordementDuTableau";
+
+test("Anomalie 1 — colonne « Bien Loué » : nom long sans débordement", async ({
+  page,
+}) => {
+  await page.setViewportSize(A4);
+  await page.goto(`file://${path.join(generatedDir, "bulletin.html")}`);
+
+  // Injection d'un nom de bien injoignable (sans espace) dans la
+  // 3ᵉ colonne du tableau des locataires.
+  await page.evaluate((text) => {
+    const table = Array.from(document.querySelectorAll("table")).find((t) =>
+      (t.querySelector("thead")?.textContent || "").includes("Bien Loué"),
+    );
+    const cell = table?.querySelector("tbody tr td:nth-child(3)");
+    if (cell) cell.textContent = text;
+  }, BIEN_LONG);
+
+  await page.emulateMedia({ media: "print" });
+
+  const info = await page.evaluate((long) => {
+    const table = Array.from(document.querySelectorAll("table")).find((t) =>
+      (t.querySelector("thead")?.textContent || "").includes("Bien Loué"),
+    );
+    if (!table) return { found: false } as const;
+    const container =
+      table.closest(".bulletin-print-container") || table.parentElement!;
+    const cols = Array.from(table.querySelectorAll("thead th")).map((th) => ({
+      text: (th.textContent || "").trim(),
+      width: Math.round(th.getBoundingClientRect().width),
+      scrollWidth: th.scrollWidth,
+      clientWidth: th.clientWidth,
+    }));
+    const cell = table.querySelector("tbody tr td:nth-child(3)");
+    const cellRect = cell?.getBoundingClientRect();
+    return {
+      found: true,
+      tableWidth: Math.round(table.getBoundingClientRect().width),
+      tableScrollWidth: table.scrollWidth,
+      containerWidth: Math.round(container.getBoundingClientRect().width),
+      docScrollWidth: document.documentElement.scrollWidth,
+      docClientWidth: document.documentElement.clientWidth,
+      cols,
+      cell: cell
+        ? {
+            text: (cell.textContent || "").trim(),
+            scrollWidth: cell.scrollWidth,
+            clientWidth: cell.clientWidth,
+            right: Math.round((cellRect?.right || 0) * 10) / 10,
+          }
+        : null,
+      long,
+    };
+  }, BIEN_LONG);
+
+  console.log("  ANOMALIE 1 (print) :", JSON.stringify(info, null, 2));
+
+  expect(info.found, "tableau « Bien Loué » absent du DOM").toBeTruthy();
+  if (!info.found) return;
+
+  // 1. Le tableau ne dépasse PLUS son conteneur (cas reproduit :
+  //    873px de tableau pour 794px de conteneur = colonnes coupées).
+  expect(info.tableScrollWidth).toBeLessThanOrEqual(info.containerWidth + 1);
+  expect(info.tableWidth).toBeLessThanOrEqual(info.containerWidth + 1);
+  expect(info.docScrollWidth).toBeLessThanOrEqual(info.docClientWidth + 1);
+
+  // 2. Le nom long reste affiché et est coupé (retour à la ligne).
+  expect(info.cell?.text).toBe(BIEN_LONG);
+  expect(info.cell!.scrollWidth).toBeLessThanOrEqual(
+    info.cell!.clientWidth + 1,
+  );
+  expect(info.cell!.right).toBeLessThanOrEqual(info.containerWidth + 1);
+
+  // 3. La colonne « Bien Loué » est FIXÉE à l'impression…
+  const bienCol = info.cols.find((c) => c.text === "Bien Loué");
+  expect(bienCol, "colonne « Bien Loué » absente").toBeTruthy();
+  expect(bienCol!.width).toBeLessThanOrEqual(140);
+  expect(bienCol!.width).toBeGreaterThanOrEqual(90);
+
+  // 4. …et les autres colonnes conservent leurs largeurs (ni
+  //    rognées, ni écrasées par le nom du bien).
+  const attendu: Array<[string, number, number]> = [
+    ["Locataire", 150, 280],
+    ["Ref", 60, 120],
+    ["Loyer", 80, 150],
+    ["Net", 80, 150],
+    ["Observations", 120, 220],
+  ];
+  for (const [texte, min, max] of attendu) {
+    const col = info.cols.find((c) => c.text === texte);
+    expect(col, `colonne « ${texte} » absente`).toBeTruthy();
+    expect(col!.width, `largeur de « ${texte} »`).toBeGreaterThanOrEqual(min);
+    expect(col!.width, `largeur de « ${texte} »`).toBeLessThanOrEqual(max);
+  }
+
+  // Le nom du bien ne doit PLUS dominer le tableau : avant la
+  // correction, « Bien Loué » occupait 545px sur 873px (62 %).
+  expect(
+    bienCol!.width / info.tableWidth,
+    "la colonne « Bien Loué » reste trop large",
+  ).toBeLessThan(0.3);
+  // …et le tableau doit toujours remplir la largeur imprimable.
+  expect(info.tableWidth).toBeGreaterThanOrEqual(info.containerWidth - 4);
+
+  // 5. Aucune cellule d'en-tête tronquée.
+  for (const col of info.cols) {
+    expect(
+      col.scrollWidth,
+      `en-tête « ${col.text} » rogné`,
+    ).toBeLessThanOrEqual(col.clientWidth + 1);
+  }
+});
