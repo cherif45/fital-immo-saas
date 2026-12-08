@@ -27,6 +27,7 @@ import {
   Property,
   Tenant,
   Owner,
+  OwnerCharge,
   CashMovement,
   MaintenanceStatus,
   MaintenanceImputation,
@@ -35,6 +36,7 @@ import {
   UserAccount,
 } from '../types';
 import { formatCurrency, formatNumber, formatDate } from '../lib/utils';
+import { construireChargeTravaux } from '../lib/ownerChargeFromTravaux';
 import { MaintenanceWorkOrderModal } from './MaintenanceWorkOrderModal';
 
 interface MaintenanceViewProps {
@@ -47,6 +49,16 @@ interface MaintenanceViewProps {
   onUpdateTicket?: (ticket: MaintenanceTicket) => void;
   onAddCashMovement?: (movement: CashMovement) => void;
   onTriggerAuditLog?: (action: string, entite: string, details: string, entiteId?: string) => void;
+  /**
+   * Enregistre une charge propriétaire (`owner_charges`) : c'est le
+   * même handler que la vue « Charges propriétaire » et la création
+   * de factures (Anomalie 1 — Travaux & Dépenses).
+   */
+  onAddOwnerCharge?: (charge: OwnerCharge) => void;
+  /** Charges déjà enregistrées (anti-doublon par référence). */
+  ownerCharges?: OwnerCharge[];
+  /** Période courante du bulletin (pré-remplie sur la charge). */
+  selectedPeriod?: string;
 }
 
 export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
@@ -59,6 +71,9 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
   onUpdateTicket,
   onAddCashMovement,
   onTriggerAuditLog,
+  onAddOwnerCharge,
+  ownerCharges = [],
+  selectedPeriod,
 }) => {
   // 🔒 MATRICE DE PERMISSIONS
   // ADMIN, SUPER_ADMIN, GESTIONNAIRE, AGENT → peuvent créer/modifier
@@ -95,6 +110,18 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
   const [observationsReglement, setObservationsReglement] = useState('');
   const [dateReglement, setDateReglement] = useState(new Date().toISOString().split('T')[0]);
 
+  // ------------------------------------------------------------
+  // Charge propriétaire (Anomalie 1) : créée depuis le règlement
+  // d'un ticket imputé au PROPRIÉTAIRE, en réutilisant le modèle
+  // OwnerCharge et le handler existant `onAddOwnerCharge`.
+  // ------------------------------------------------------------
+  const [creerChargeProprietaire, setCreerChargeProprietaire] = useState(true);
+  const [chargeProprietaireId, setChargeProprietaireId] = useState('');
+  const [chargePeriode, setChargePeriode] = useState(selectedPeriod || '');
+  const [chargeLibelle, setChargeLibelle] = useState('');
+  const [chargeMontant, setChargeMontant] = useState<number>(0);
+  const [chargeReference, setChargeReference] = useState('');
+
   // Open resolution modal
   const handleOpenResolveModal = (ticket: MaintenanceTicket) => {
     if (!canManageMaintenance) {
@@ -109,6 +136,27 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
     setDateReglement(ticket.dateReglement || new Date().toISOString().split('T')[0]);
     setObservationsReglement(ticket.observationsReglement || 'Travaux vérifiés et réceptionnés par l’agence. Règlement effectué.');
     setEnregistrerSortieCaisse(true);
+
+    // Charge propriétaire : pré-remplissage à partir du ticket.
+    const propDuBien = properties.find((p) => p.id === ticket.bienId)?.proprietaireId;
+    setCreerChargeProprietaire(true);
+    setChargeProprietaireId(
+      ticket.proprietaireId ||
+        owners.find((o) => o.id === propDuBien)?.id ||
+        owners[0]?.id ||
+        '',
+    );
+    const dateRef = ticket.dateReglement || new Date().toISOString().split('T')[0];
+    setChargePeriode(
+      selectedPeriod ||
+        new Date(dateRef).toLocaleDateString('fr-FR', {
+          month: 'long',
+          year: 'numeric',
+        }),
+    );
+    setChargeLibelle(`Travaux ${ticket.titre} - ${ticket.bienNom}`);
+    setChargeMontant(ticket.coutReel || ticket.coutEstime || 0);
+    setChargeReference(ticket.ref || '');
   };
 
   // Submit resolution and settlement
@@ -157,12 +205,43 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
       updatedTicket.caisseMouvementId = cashMvt.id;
     }
 
-    // 2. Update ticket state & persist
+    // 2. Charge propriétaire (Anomalie 1) : si les frais sont
+    //    imputés au PROPRIÉTAIRE, la dépense devient une charge
+    //    `owner_charges` validée — elle apparaîtra alors dans les
+    //    décaissements du bulletin du propriétaire. Jamais pour une
+    //    imputation Locataire (dette locataire) ni Agence (frais de
+    //    gérance), et jamais deux fois pour le même ticket.
+    if (
+      imputationReglement === 'Propriétaire' &&
+      creerChargeProprietaire &&
+      onAddOwnerCharge
+    ) {
+      const proprio = owners.find((o) => o.id === chargeProprietaireId);
+      const nouvelleCharge = construireChargeTravaux({
+        ticket: updatedTicket,
+        agencyId: currentUser?.agencyId,
+        periode: chargePeriode,
+        montant: Number(coutReel),
+        proprietaireId: chargeProprietaireId || proprio?.id,
+        proprietaireNom:
+          proprio ? `${proprio.prenom} ${proprio.nom}` : ticketToResolve.proprietaireNom,
+        dateCharge: todayStr,
+        libelle: chargeLibelle,
+        referenceDocument: chargeReference || ticketToResolve.ref,
+        chargesExistantes: ownerCharges,
+      });
+
+      if (nouvelleCharge) {
+        onAddOwnerCharge(nouvelleCharge);
+      }
+    }
+
+    // 3. Update ticket state & persist
     if (onUpdateTicket) {
       onUpdateTicket(updatedTicket);
     }
 
-    // 3. Audit log
+    // 4. Audit log
     if (onTriggerAuditLog) {
       onTriggerAuditLog(
         'TRAVAUX_TRAITE_REGLE',
@@ -755,6 +834,124 @@ export const MaintenanceView: React.FC<MaintenanceViewProps> = ({
                   className="w-full p-2.5 rounded-xl bg-[#1E2E45] border border-[#C9A96E]/20 text-white"
                 />
               </div>
+
+              {/* ------------------------------------------------ */}
+              {/* Charge propriétaire (Anomalie 1)                 */}
+              {/* ------------------------------------------------ */}
+              {imputationReglement === 'Propriétaire' && (
+                <div className="p-3.5 rounded-xl bg-[#C9A96E]/10 border border-[#C9A96E]/40 space-y-3">
+                  <label
+                    htmlFor="chkChargeProprietaire"
+                    className="flex items-start gap-3 cursor-pointer"
+                  >
+                    <input
+                      type="checkbox"
+                      id="chkChargeProprietaire"
+                      checked={creerChargeProprietaire}
+                      onChange={(e) => setCreerChargeProprietaire(e.target.checked)}
+                      className="mt-0.5 rounded text-[#C9A96E] focus:ring-[#C9A96E] w-4 h-4 cursor-pointer"
+                    />
+                    <span>
+                      <span className="font-bold text-[#E8D5B0] block text-xs">
+                        Enregistrer une charge propriétaire (owner_charges)
+                      </span>
+                      <span className="text-[11px] text-[#A8B4C4] block mt-0.5">
+                        La dépense apparaîtra dans les décaissements du bulletin du
+                        propriétaire. Une seule charge est créée par ticket.
+                      </span>
+                    </span>
+                  </label>
+
+                  {creerChargeProprietaire && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-[#C9A96E]/20">
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-bold text-[#E8D5B0] uppercase mb-1">
+                          Propriétaire concerné *
+                        </label>
+                        <select
+                          value={chargeProprietaireId}
+                          onChange={(e) => setChargeProprietaireId(e.target.value)}
+                          required={owners.length > 0}
+                          className="w-full p-2.5 rounded-xl bg-[#1E2E45] border border-[#C9A96E]/20 text-white focus:outline-none focus:border-[#C9A96E]"
+                        >
+                          <option value="">Choisir un propriétaire…</option>
+                          {owners.map((o) => (
+                            <option key={o.id} value={o.id}>
+                              {o.prenom} {o.nom}
+                            </option>
+                          ))}
+                        </select>
+                        {owners.length === 0 && (
+                          <p className="text-[11px] text-amber-400 mt-1">
+                            Aucun propriétaire enregistré : la charge sera rattachée au
+                            propriétaire du bien si possible.
+                          </p>
+                        )}
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#A8B4C4] uppercase mb-1">
+                          Période *
+                        </label>
+                        <input
+                          type="text"
+                          value={chargePeriode}
+                          onChange={(e) => setChargePeriode(e.target.value)}
+                          required
+                          className="w-full p-2.5 rounded-xl bg-[#1E2E45] border border-[#C9A96E]/20 text-white"
+                          placeholder="Ex: novembre 2026"
+                        />
+                      </div>
+
+                      <div>
+                        <label className="block text-[11px] font-bold text-[#A8B4C4] uppercase mb-1">
+                          Montant (FCFA) *
+                        </label>
+                        <input
+                          type="number"
+                          min={0}
+                          value={chargeMontant}
+                          onChange={(e) =>
+                            setChargeMontant(Math.max(0, Number(e.target.value)))
+                          }
+                          required
+                          className="w-full p-2.5 rounded-xl bg-[#1E2E45] border border-[#C9A96E]/20 text-white font-mono"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-bold text-[#A8B4C4] uppercase mb-1">
+                          Libellé de la charge *
+                        </label>
+                        <input
+                          type="text"
+                          value={chargeLibelle}
+                          onChange={(e) => setChargeLibelle(e.target.value)}
+                          required
+                          className="w-full p-2.5 rounded-xl bg-[#1E2E45] border border-[#C9A96E]/20 text-white"
+                        />
+                      </div>
+
+                      <div className="sm:col-span-2">
+                        <label className="block text-[11px] font-bold text-[#A8B4C4] uppercase mb-1">
+                          Référence (ticket / facture artisan)
+                        </label>
+                        <input
+                          type="text"
+                          value={chargeReference}
+                          onChange={(e) => setChargeReference(e.target.value)}
+                          className="w-full p-2.5 rounded-xl bg-[#1E2E45] border border-[#C9A96E]/20 text-white font-mono"
+                          placeholder="Référence du ticket de travaux"
+                        />
+                        <p className="text-[10px] text-[#6B7C94] mt-1">
+                          Sert d'identifiant unique : aucune seconde charge ne sera
+                          créée pour cette dépense.
+                        </p>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               {modeReglement === 'Espèces' && (
                 <div className="p-3.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30 flex items-start gap-3">

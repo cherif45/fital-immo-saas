@@ -3936,6 +3936,9 @@ export default function App() {
                 onUpdateTicket={handleUpdateTicket}
                 onAddCashMovement={handleAddCashMovement}
                 onTriggerAuditLog={handleTriggerAuditLog}
+                onAddOwnerCharge={handleAddOwnerCharge}
+                ownerCharges={ownerCharges}
+                selectedPeriod={selectedPeriod}
                 agencyStats={agencyStats}
               />
             </ViewLoader>

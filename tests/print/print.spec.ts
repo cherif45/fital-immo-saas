@@ -702,8 +702,15 @@ test("Anomalie 1 — colonne « Bien Loué » : nom long sans débordement", asy
     }));
     const cell = table.querySelector("tbody tr td:nth-child(3)");
     const cellRect = cell?.getBoundingClientRect();
+    const lignes = Array.from(
+      table.querySelectorAll("tbody tr"),
+    ).filter(
+      (tr) =>
+        !(tr.textContent || "").includes("Aucun locataire pour cette période"),
+    );
     return {
       found: true,
+      rows: lignes.length,
       tableWidth: Math.round(table.getBoundingClientRect().width),
       tableScrollWidth: table.scrollWidth,
       containerWidth: Math.round(container.getBoundingClientRect().width),
@@ -740,11 +747,21 @@ test("Anomalie 1 — colonne « Bien Loué » : nom long sans débordement", asy
   );
   expect(info.cell!.right).toBeLessThanOrEqual(info.containerWidth + 1);
 
-  // 3. La colonne « Bien Loué » est FIXÉE à l'impression…
+  // 3. La colonne « Bien Loué » est FIXÉE à l'impression à la
+  //    largeur visée par le Problème 3 : 90-100 px en A4
+  //    (12 % de la largeur imprimable, contre ~138 px avant).
   const bienCol = info.cols.find((c) => c.text === "Bien Loué");
   expect(bienCol, "colonne « Bien Loué » absente").toBeTruthy();
-  expect(bienCol!.width).toBeLessThanOrEqual(140);
+  expect(bienCol!.width).toBeLessThanOrEqual(100);
   expect(bienCol!.width).toBeGreaterThanOrEqual(90);
+
+  // 3bis. Plusieurs lignes de locataires cohabitent dans le tableau
+  //       (la largeur réduite ne doit pas faire disparaître une
+  //       seule ligne).
+  expect(
+    info.rows,
+    "le tableau doit contenir plusieurs lignes de locataires",
+  ).toBeGreaterThanOrEqual(4);
 
   // 4. …et les autres colonnes conservent leurs largeurs (ni
   //    rognées, ni écrasées par le nom du bien).
@@ -778,4 +795,221 @@ test("Anomalie 1 — colonne « Bien Loué » : nom long sans débordement", asy
       `en-tête « ${col.text} » rogné`,
     ).toBeLessThanOrEqual(col.clientWidth + 1);
   }
+});
+
+// ============================================================
+// ANOMALIE 1 (suite) — nom de bien COURT et PDF A4
+// ============================================================
+const BIEN_COURT = "Chambre 02";
+
+type InfoTableauBien = {
+  found: boolean;
+  rows?: number;
+  tableWidth?: number;
+  tableScrollWidth?: number;
+  containerWidth?: number;
+  docScrollWidth?: number;
+  docClientWidth?: number;
+  cols: Array<{
+    text: string;
+    width: number;
+    scrollWidth: number;
+    clientWidth: number;
+  }>;
+  cell: {
+    text: string;
+    scrollWidth: number;
+    clientWidth: number;
+    right: number;
+  } | null;
+};
+
+/**
+ * Mesure le tableau des locataires en média print, après injection
+ * éventuelle d'un nom de bien dans la colonne « Bien Loué ».
+ */
+async function mesurerTableauBien(
+  page: Page,
+  bienTexte?: string,
+): Promise<InfoTableauBien> {
+  if (bienTexte !== undefined) {
+    await page.evaluate((text) => {
+      const table = Array.from(document.querySelectorAll("table")).find((t) =>
+        (t.querySelector("thead")?.textContent || "").includes("Bien Loué"),
+      );
+      const cell = table?.querySelector("tbody tr td:nth-child(3)");
+      if (cell) cell.textContent = text;
+    }, bienTexte);
+  }
+
+  await page.emulateMedia({ media: "print" });
+
+  return page.evaluate(() => {
+    const table = Array.from(document.querySelectorAll("table")).find((t) =>
+      (t.querySelector("thead")?.textContent || "").includes("Bien Loué"),
+    );
+    if (!table) {
+      return { found: false, cols: [], cell: null } as unknown as InfoTableauBien;
+    }
+    const container =
+      table.closest(".bulletin-print-container") || table.parentElement!;
+    const cols = Array.from(table.querySelectorAll("thead th")).map((th) => ({
+      text: (th.textContent || "").trim(),
+      width: Math.round(th.getBoundingClientRect().width),
+      scrollWidth: th.scrollWidth,
+      clientWidth: th.clientWidth,
+    }));
+    const cell = table.querySelector("tbody tr td:nth-child(3)");
+    const cellRect = cell?.getBoundingClientRect();
+    const lignes = Array.from(table.querySelectorAll("tbody tr")).filter(
+      (tr) =>
+        !(tr.textContent || "").includes("Aucun locataire pour cette période"),
+    );
+    return {
+      found: true,
+      rows: lignes.length,
+      tableWidth: Math.round(table.getBoundingClientRect().width),
+      tableScrollWidth: table.scrollWidth,
+      containerWidth: Math.round(container.getBoundingClientRect().width),
+      docScrollWidth: document.documentElement.scrollWidth,
+      docClientWidth: document.documentElement.clientWidth,
+      cols,
+      cell: cell
+        ? {
+            text: (cell.textContent || "").trim(),
+            scrollWidth: cell.scrollWidth,
+            clientWidth: cell.clientWidth,
+            right: Math.round((cellRect?.right || 0) * 10) / 10,
+          }
+        : null,
+    } as unknown as InfoTableauBien;
+  });
+}
+
+test("Anomalie 1 — nom de bien court : largeurs A4 et tableau complets", async ({
+  page,
+}) => {
+  await page.setViewportSize(A4);
+  await page.goto(`file://${path.join(generatedDir, "bulletin.html")}`);
+
+  const info = await mesurerTableauBien(page, BIEN_COURT);
+  console.log("  ANOMALIE 1 (nom court, print) :", JSON.stringify(info, null, 2));
+
+  expect(info.found, "tableau « Bien Loué » absent du DOM").toBeTruthy();
+  if (!info.found) return;
+
+  // Débordement : le tableau ne dépasse jamais son conteneur.
+  expect(info.tableScrollWidth!).toBeLessThanOrEqual(info.containerWidth! + 1);
+  expect(info.tableWidth!).toBeLessThanOrEqual(info.containerWidth! + 1);
+  expect(info.docScrollWidth!).toBeLessThanOrEqual(info.docClientWidth! + 1);
+
+  // Le nom court est intact.
+  expect(info.cell?.text).toBe(BIEN_COURT);
+  expect(info.cell!.scrollWidth).toBeLessThanOrEqual(info.cell!.clientWidth + 1);
+
+  // Plusieurs lignes de locataires affichées.
+  expect(info.rows).toBeGreaterThanOrEqual(4);
+
+  // Mêmes bornes de largeur que le cas « nom long » : le rendu est
+  // déterministe, quelle que soit la longueur du nom.
+  const bienCol = info.cols.find((c) => c.text === "Bien Loué");
+  expect(bienCol, "colonne « Bien Loué » absente").toBeTruthy();
+  expect(bienCol!.width).toBeGreaterThanOrEqual(90);
+  expect(bienCol!.width).toBeLessThanOrEqual(100);
+
+  const attendu: Array<[string, number, number]> = [
+    ["Locataire", 150, 280],
+    ["Ref", 60, 120],
+    ["Loyer", 80, 150],
+    ["Net", 80, 150],
+    ["Observations", 120, 220],
+  ];
+  for (const [texte, min, max] of attendu) {
+    const col = info.cols.find((c) => c.text === texte);
+    expect(col, `colonne « ${texte} » absente`).toBeTruthy();
+    expect(col!.width, `largeur de « ${texte} »`).toBeGreaterThanOrEqual(min);
+    expect(col!.width, `largeur de « ${texte} »`).toBeLessThanOrEqual(max);
+  }
+
+  // Le tableau remplit toute la largeur imprimable.
+  expect(info.tableWidth!).toBeGreaterThanOrEqual(info.containerWidth! - 4);
+
+  // Aucun en-tête rogné.
+  for (const col of info.cols) {
+    expect(col.scrollWidth, `en-tête « ${col.text} » rogné`).toBeLessThanOrEqual(
+      col.clientWidth + 1,
+    );
+  }
+});
+
+test("Anomalie 1 — PDF A4 : en-têtes, noms et montants lisibles", async ({
+  page,
+}) => {
+  await page.setViewportSize(A4);
+  await page.goto(`file://${path.join(generatedDir, "bulletin.html")}`);
+
+  // Nom de bien très long SANS espace : c'est le cas le plus dur.
+  await mesurerTableauBien(page, BIEN_LONG);
+
+  // Montants réellement affichés dans les colonnes Loyer / Net.
+  const montants = await page.evaluate(() => {
+    const table = Array.from(document.querySelectorAll("table")).find((t) =>
+      (t.querySelector("thead")?.textContent || "").includes("Bien Loué"),
+    );
+    const out: string[] = [];
+    for (const tr of Array.from(table?.querySelectorAll("tbody tr") || [])) {
+      const tds = tr.querySelectorAll("td");
+      if (tds.length < 6) continue;
+      out.push((tds[3].textContent || "").trim());
+      out.push((tds[4].textContent || "").trim());
+    }
+    return out.filter((m) => m.length > 0);
+  });
+
+  const pdfPath = path.join(artifactsDir, "bulletin-bien-loue.pdf");
+  await page.pdf({
+    path: pdfPath,
+    preferCSSPageSize: true,
+    printBackground: true,
+  });
+  const pages = parsePdfPages(fs.readFileSync(pdfPath));
+  console.log(
+    `  ANOMALIE 1 (PDF) : ${pages.length} page(s), ${montants.length} montant(s) mesuré(s)`,
+  );
+  expect(pages.length, "le bulletin doit être imprimable").toBeGreaterThanOrEqual(
+    1,
+  );
+
+  const norm = (s: string) => s.replace(/[\s\u00a0\u202f]/g, "");
+  const all = norm(pages.join("\n"));
+
+  // 1. Tous les en-têtes de colonnes sont présents et lisibles.
+  for (const enTete of [
+    "Locataire",
+    "Ref",
+    "Bien Loué",
+    "Loyer",
+    "Net",
+    "Observations",
+  ]) {
+    expect(all, `en-tête « ${enTete} » absent du PDF`).toContain(norm(enTete));
+  }
+
+  // 2. Le nom long du bien est imprimé en entier (retour à la ligne
+  //    conservé, aucun caractère perdu à la coupure).
+  expect(all, "nom de bien long tronqué dans le PDF").toContain(
+    norm(BIEN_LONG),
+  );
+
+  // 3. Les montants affichés à l'écran sont bien dans le PDF.
+  expect(montants.length, "aucun montant mesuré dans le tableau").toBeGreaterThan(
+    0,
+  );
+  for (const montant of montants) {
+    expect(all, `montant « ${montant} » absent du PDF`).toContain(norm(montant));
+  }
+
+  // 4. Les noms de locataires restent lisibles (comme vérifié par le
+  //    test « Problème 1 » : « AÏSSATOUNDIAYE »).
+  expect(all).toContain("AÏSSATOUNDIAYE");
 });

@@ -113,6 +113,9 @@ export interface DecaissementLigne {
  *   - une facture déjà comptabilisée par une charge propriétaire
  *     (même `documentRef` / référence) n'est pas ajoutée une seconde
  *     fois ;
+ *   - une intervention de travaux (`maintenance`) déjà devenue charge
+ *     propriétaire depuis « Travaux & Dépenses » n'est pas comptée une
+ *     seconde fois (même `documentRef` = référence du ticket) ;
  *   - aucune opération n'apparaît deux fois dans le résultat.
  */
 export function buildDecaissementsLignes(args: {
@@ -157,6 +160,9 @@ export function buildDecaissementsLignes(args: {
         type: "PROPRIETAIRE" as const,
       })),
     ...args.maintenance
+      // Une intervention déjà transformée en charge propriétaire
+      // (« Travaux & Dépenses ») n'est jamais comptée deux fois.
+      .filter((m) => !refsCouvertes.has((m.documentRef || "").trim()))
       .filter((m) => isInBuildingScope(m.bienId, args.scope))
       .map((m) => ({
         id: m.id,

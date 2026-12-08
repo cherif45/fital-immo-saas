@@ -1003,6 +1003,9 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
       libelle: m.titre,
       montant: m.coutReel || m.coutEstime || 0,
       bienId: m.bienId,
+      // Référence du ticket : permet d'éviter un double comptage si
+      // la dépense a déjà été enregistrée en charge propriétaire.
+      documentRef: m.ref,
     })),
     scope: {
       selectedBuildingId,
@@ -1457,25 +1460,38 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
           )}
 
           {/* TABLEAU 2 : LOCATAIRES */}
+          {/* Largeurs d'impression (Problème 3) : le tableau est en
+              `print:table-fixed` + `w-full` — des largeurs en % qui
+              totalisent 100 % garantissent que le tableau remplit
+              EXACTEMENT la largeur imprimable A4, sans débordement
+              horizontal ni colonne écrasée, quelle que soit la
+              largeur du papier :
+                - écran / harnais (794 px)  → « Bien Loué » ≈ 99 px ;
+                - PDF réel A4 (741 px après les marges de 7 mm de
+                  `@page`)                   → « Bien Loué » ≈ 93 px ;
+              soit les 90-100 px visés dans les deux cas. Le nom
+              long garde son retour à la ligne (cellule
+              `whitespace-normal [overflow-wrap:anywhere]`).
+              L'apparence écran (largeurs en px) est inchangée. */}
           <table className="w-full text-[11px] border-collapse mb-3 print:table-fixed">
             <thead>
               <tr className="bg-neutral-200">
-                <th className="p-2 border border-neutral-700 text-left font-bold w-[180px]">
+                <th className="p-2 border border-neutral-700 text-left font-bold w-[180px] print:w-[30%]">
                   Locataire
                 </th>
-                <th className="p-2 border border-neutral-700 text-left font-bold w-[70px]">
+                <th className="p-2 border border-neutral-700 text-left font-bold w-[70px] print:w-[9%]">
                   Ref
                 </th>
-                <th className="p-2 border border-neutral-700 text-left font-bold print:w-[120px]">
+                <th className="p-2 border border-neutral-700 text-left font-bold print:w-[12.5%]">
                   Bien Loué
                 </th>
-                <th className="p-2 border border-neutral-700 text-right font-bold w-[90px]">
+                <th className="p-2 border border-neutral-700 text-right font-bold w-[90px] print:w-[11%]">
                   Loyer
                 </th>
-                <th className="p-2 border border-neutral-700 text-right font-bold w-[90px]">
+                <th className="p-2 border border-neutral-700 text-right font-bold w-[90px] print:w-[11%]">
                   Net
                 </th>
-                <th className="p-2 border border-neutral-700 text-left font-bold w-[140px]">
+                <th className="p-2 border border-neutral-700 text-left font-bold w-[140px] print:w-[26.5%]">
                   Observations
                 </th>
               </tr>

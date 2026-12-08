@@ -39,8 +39,17 @@ import {
 import { formatNumber, formatDate } from "../lib/utils";
 import {
   buildBienOptions,
-  grouperBienOptions,
   resolverBien,
+  listerCategories,
+  optionsPourCategorie,
+  immeublesDeOptions,
+  logementsDeImmeuble,
+  libelleProgressif,
+  premiereCategorie,
+} from "../lib/bienOptions";
+import type {
+  BienOption,
+  CategorieSelector,
 } from "../lib/bienOptions";
 import { PrintHeader } from "./PrintHeader";
 
@@ -55,6 +64,189 @@ interface InvoicesViewProps {
   tenants: Tenant[];
   settings: AgencySettings | null;
   onAddInvoice: (newInvoice: Invoice) => Promise<void>;
+}
+
+/**
+ * ============================================================
+ * SÉLECTEUR PROGRESSIF DE BIEN (Problème 2)
+ * ------------------------------------------------------------
+ * Parcours : Catégorie → Immeuble → Logement de cet immeuble.
+ *   - « Immeuble »        : nom + quartier/adresse réels, puis
+ *                           UNIQUEMENT ses logements ;
+ *   - « Logement »        : filtre d'immeuble facultatif, chaque
+ *                           logement étant identifié par son
+ *                           nom/type ET son immeuble ;
+ *   - « Bien indépendant » / « Bien rattaché » : nom + quartier.
+ * Les identifiants sont toujours les ids stables (jamais un nom),
+ * ce qui différencie deux chambres homonymes de deux immeubles.
+ * ============================================================
+ */
+function SelecteurBienProgressif({
+  idPrefix,
+  label,
+  options,
+  value,
+  onChange,
+  required,
+  className = "",
+}: {
+  idPrefix: string;
+  label: string;
+  options: BienOption[];
+  value: string;
+  onChange: (bienId: string) => void;
+  required?: boolean;
+  className?: string;
+}) {
+  const categories = listerCategories(options);
+  const immeubles = immeublesDeOptions(options);
+
+  const categorieDe = (bienId: string): CategorieSelector | null => {
+    const option = options.find((o) => o.id === bienId);
+    if (!option) return null;
+    if (option.categorie === "immeuble") return "immeuble";
+    if (option.categorie === "unite") return "unite";
+    return option.immeubleId ? "bien-rattache" : "bien";
+  };
+
+  const [categorie, setCategorie] = useState<CategorieSelector | null>(
+    () => categorieDe(value) || premiereCategorie(options),
+  );
+  const [immeubleFiltre, setImmeubleFiltre] = useState<string>(() => {
+    const option = options.find((o) => o.id === value);
+    return option?.categorie === "immeuble" ? option.id : "";
+  });
+
+  const deCategorie = optionsPourCategorie(options, categorie);
+
+  // Options effectivement proposées au dernier niveau.
+  let cibles: BienOption[] = [];
+  if (categorie === "immeuble") {
+    const immeuble = immeubles.find((o) => o.id === immeubleFiltre);
+    cibles = immeuble
+      ? [immeuble, ...logementsDeImmeuble(options, immeuble.id)]
+      : [];
+  } else if (categorie === "unite") {
+    cibles = immeubleFiltre
+      ? logementsDeImmeuble(options, immeubleFiltre)
+      : deCategorie;
+  } else {
+    cibles = deCategorie;
+  }
+
+  const choisirCategorie = (nouvelle: CategorieSelector) => {
+    setCategorie(nouvelle);
+    const disponibles = optionsPourCategorie(options, nouvelle);
+    if (nouvelle === "immeuble") {
+      const courant = immeubles.find((o) => o.id === value);
+      const choisi = courant || disponibles[0];
+      setImmeubleFiltre(choisi?.id || "");
+      onChange(choisi ? choisi.id : "");
+      return;
+    }
+    setImmeubleFiltre("");
+    if (!disponibles.some((o) => o.id === value)) {
+      onChange(disponibles[0] ? disponibles[0].id : "");
+    }
+  };
+
+  const choisirImmeuble = (immeubleId: string) => {
+    setImmeubleFiltre(immeubleId);
+    if (categorie === "immeuble") {
+      // L'immeuble lui-même reste une cible valide : le niveau
+      // suivant propose ensuite ses logements.
+      onChange(immeubleId);
+      return;
+    }
+    const filtres = immeubleId
+      ? logementsDeImmeuble(options, immeubleId)
+      : optionsPourCategorie(options, categorie);
+    if (!filtres.some((o) => o.id === value)) {
+      onChange(filtres[0] ? filtres[0].id : "");
+    }
+  };
+
+  const selectClass =
+    "w-full px-3.5 py-2 bg-[#0A111D] border border-[var(--border-primary)] rounded-xl text-xs text-[#F0EDE8] focus:border-[#C9A96E] focus:outline-none";
+
+  return (
+    <div className={className}>
+      <label
+        htmlFor={`${idPrefix}-categorie`}
+        className="block text-[10px] font-bold text-[#A8B4C4] uppercase mb-1"
+      >
+        {label} — Catégorie
+      </label>
+      <select
+        id={`${idPrefix}-categorie`}
+        value={categorie || ""}
+        onChange={(e) => choisirCategorie(e.target.value as CategorieSelector)}
+        className={selectClass}
+      >
+        {categories.length === 0 && <option value="">Aucun bien</option>}
+        {categories.map((c) => (
+          <option key={c.id} value={c.id}>
+            {c.label}
+          </option>
+        ))}
+      </select>
+
+      {(categorie === "immeuble" || categorie === "unite") && (
+        <>
+          <label
+            htmlFor={`${idPrefix}-immeuble`}
+            className="block text-[10px] font-bold text-[#A8B4C4] uppercase mb-1 mt-2.5"
+          >
+            {categorie === "immeuble"
+              ? "Immeuble"
+              : "Filtrer par immeuble (facultatif)"}
+          </label>
+          <select
+            id={`${idPrefix}-immeuble`}
+            value={immeubleFiltre}
+            onChange={(e) => choisirImmeuble(e.target.value)}
+            required={categorie === "immeuble" && required}
+            className={selectClass}
+          >
+            {categorie === "unite" && <option value="">Tous les immeubles</option>}
+            {categorie === "immeuble" && (
+              <option value="">Choisir un immeuble…</option>
+            )}
+            {immeubles.map((o) => (
+              <option key={o.id} value={o.id}>
+                {libelleProgressif(o)}
+              </option>
+            ))}
+          </select>
+        </>
+      )}
+
+      <label
+        htmlFor={`${idPrefix}-bien`}
+        className="block text-[10px] font-bold text-[#A8B4C4] uppercase mb-1 mt-2.5"
+      >
+        {categorie === "immeuble"
+          ? "Logement concerné"
+          : categorie === "unite"
+            ? "Logement"
+            : "Bien concerné"}
+      </label>
+      <select
+        id={`${idPrefix}-bien`}
+        value={cibles.some((o) => o.id === value) ? value : ""}
+        onChange={(e) => onChange(e.target.value)}
+        required={required}
+        className={selectClass}
+      >
+        {cibles.length === 0 && <option value="">Aucun bien disponible</option>}
+        {cibles.map((o) => (
+          <option key={o.id} value={o.id}>
+            {libelleProgressif(o)}
+          </option>
+        ))}
+      </select>
+    </div>
+  );
 }
 
 export function InvoicesView({
@@ -79,7 +271,6 @@ export function InvoicesView({
   // immeubles + logements + biens indépendants / rattachés.
   const bienCatalogue = { buildings, units, properties, tenants };
   const bienOptions = buildBienOptions(bienCatalogue);
-  const bienGroupes = grouperBienOptions(bienOptions);
   /** Id retenu à l'ouverture : le premier bien, comme avant. */
   const premierBienId = properties[0]?.id || bienOptions[0]?.id || "";
   /** Résolution du bien sélectionné ( propriétaire + locataire ). */
@@ -534,31 +725,15 @@ export function InvoicesView({
                 </div>
 
                 <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-                  <div>
-                    <label className="block text-[10px] font-bold text-[#A8B4C4] uppercase mb-1">
-                      Bien Immobilier *
-                    </label>
-                    <select
-                      value={travauxBienId}
-                      onChange={(e) => setTravauxBienId(e.target.value)}
-                      required
-                      className="w-full p-2.5 rounded-xl bg-[#0F1B2D] border border-[#C9A96E]/30 text-white font-semibold"
-                    >
-                      {bienGroupes.length === 0 && (
-                        <option value="">Aucun bien disponible</option>
-                      )}
-                      {bienGroupes.map((groupe) => (
-                        <optgroup key={groupe.groupe} label={groupe.groupe}>
-                          {groupe.options.map((option) => (
-                            <option key={option.id} value={option.id}>
-                              {option.nom}
-                              {option.detail ? ` (${option.detail})` : ""}
-                            </option>
-                          ))}
-                        </optgroup>
-                      ))}
-                    </select>
-                  </div>
+                  <SelecteurBienProgressif
+                    idPrefix="travaux-bien"
+                    label="Bien Immobilier"
+                    options={bienOptions}
+                    value={travauxBienId}
+                    onChange={setTravauxBienId}
+                    required
+                    className="md:col-span-1"
+                  />
 
                   <div>
                     <label className="block text-[10px] font-bold text-[#A8B4C4] uppercase mb-1">
@@ -978,43 +1153,25 @@ export function InvoicesView({
                 </select>
               </div>
 
-              <div>
-                <label className="block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-1.5">
-                  Bien Immobilier Concerné
-                </label>
-                <select
-                  value={targetBien?.bienId || ""}
-                  onChange={(e) => {
-                    const bienId = e.target.value;
-                    setTargetBienId(bienId);
-                    // Resynchroniser le propriétaire destinataire sur
-                    // le bien sélectionné (Anomalie 4).
-                    const proprietaireId =
-                      resolverBien(bienCatalogue, bienId)?.proprietaireId;
-                    if (
-                      proprietaireId &&
-                      owners.some((o) => o.id === proprietaireId)
-                    ) {
-                      setTargetOwnerId(proprietaireId);
-                    }
-                  }}
-                  className="w-full px-3.5 py-2 bg-[#0A111D] border border-[var(--border-primary)] rounded-xl text-xs text-[#F0EDE8] focus:border-[#C9A96E] focus:outline-none"
-                >
-                  {bienGroupes.length === 0 && (
-                    <option value="">Aucun bien disponible</option>
-                  )}
-                  {bienGroupes.map((groupe) => (
-                    <optgroup key={groupe.groupe} label={groupe.groupe}>
-                      {groupe.options.map((option) => (
-                        <option key={option.id} value={option.id}>
-                          {option.nom}
-                          {option.detail ? ` (${option.detail})` : ""}
-                        </option>
-                      ))}
-                    </optgroup>
-                  ))}
-                </select>
-              </div>
+              <SelecteurBienProgressif
+                idPrefix="facture-bien"
+                label="Bien Immobilier Concerné"
+                options={bienOptions}
+                value={targetBien?.bienId || ""}
+                onChange={(bienId) => {
+                  setTargetBienId(bienId);
+                  // Resynchroniser le propriétaire destinataire sur
+                  // le bien sélectionné (Anomalie 4).
+                  const proprietaireId =
+                    resolverBien(bienCatalogue, bienId)?.proprietaireId;
+                  if (
+                    proprietaireId &&
+                    owners.some((o) => o.id === proprietaireId)
+                  ) {
+                    setTargetOwnerId(proprietaireId);
+                  }
+                }}
+              />
 
               <div>
                 <label className="block text-xs font-semibold uppercase tracking-wider text-[var(--text-secondary)] mb-1.5">
