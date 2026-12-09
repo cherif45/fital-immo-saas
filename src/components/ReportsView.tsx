@@ -17,7 +17,8 @@ import {
 } from 'lucide-react';
 import { Property, Tenant, Payment, Owner, OwnerDisbursement } from '../types';
 import { formatCurrencyFCFA, calculateCollectionRate } from '../lib/calculations/financial';
-import { exportToCsv } from '../lib/utils';
+import { exportToCsv, getLocalDateString } from '../lib/utils';
+import { isCollectedPayment, getReceivedAmount } from '../lib/calculations/dailyAmounts';
 
 interface ReportsViewProps {
   properties: Property[];
@@ -46,12 +47,15 @@ export function ReportsView({
   const [customEndDate, setCustomEndDate] = useState<string>('');
 
   // Date filtering logic
+  // Dates LOCALES : toISOString() donnait la date UTC, qui n'est
+  // pas le jour local (ex. en UTC+1, entre minuit et 1h, le filtre
+  // « aujourd'hui » retenait la veille).
   const now = new Date();
-  const todayStr = now.toISOString().substring(0, 10);
+  const todayStr = getLocalDateString(now);
   const dayOfWeek = now.getDay() || 7;
   const startOfWeek = new Date(now);
   startOfWeek.setDate(now.getDate() - dayOfWeek + 1);
-  const startOfWeekStr = startOfWeek.toISOString().substring(0, 10);
+  const startOfWeekStr = getLocalDateString(startOfWeek);
   const currentMonthStr = todayStr.substring(0, 7);
 
   const filteredPayments = payments.filter((p) => {
@@ -78,17 +82,21 @@ export function ReportsView({
   const unpaidTenants = tenants.filter((t) => (t.arrieresCumules || 0) > 0 || t.statut === 'Impayé' || t.statut === 'Retard');
   const totalUnpaidAmount = unpaidTenants.reduce((acc, t) => acc + (t.arrieresCumules || t.loyerMensuel || 0), 0);
 
-  const totalPaidAmount = filteredPayments.reduce((acc, p) => acc + (p.montantPaye || 0), 0);
+  // Seuls les paiements réellement encaissés comptent (règle
+  // canonique partagée) : en attente, rejetés ou annulés ne sont
+  // pas des loyers perçus.
+  const collectedPayments = filteredPayments.filter(isCollectedPayment);
+  const totalPaidAmount = collectedPayments.reduce((acc, p) => acc + getReceivedAmount(p), 0);
   const totalExpectedAmount = totalPaidAmount + totalUnpaidAmount;
   const collectionRate = calculateCollectionRate(totalPaidAmount, totalExpectedAmount);
 
   const vacantProperties = properties.filter((p) => p.statut === 'Vacant');
   const totalVacantRentPotential = vacantProperties.reduce((acc, p) => acc + (p.loyerBase), 0);
 
-  const totalCommissions = filteredPayments.reduce((acc, p) => {
+  const totalCommissions = collectedPayments.reduce((acc, p) => {
     const prop = properties.find((pr) => pr.id === p.bienId);
     const rate = prop?.tauxCommission || 10;
-    return acc + Math.round((p.montantPaye * rate) / 100);
+    return acc + Math.round((getReceivedAmount(p) * rate) / 100);
   }, 0);
 
   const handleExportCSV = () => {
@@ -107,13 +115,15 @@ export function ReportsView({
       exportToCsv(`Rapport_Impayes_${selectedPeriod.replace(/\s+/g, '_')}`, headers, data);
     } else if (reportType === 'paid') {
       const headers = ['Quittance N°', 'Date', 'Locataire', 'Bien', 'Propriétaire', 'Montant Payé', 'Mode', 'Statut'];
-      const data = payments.map((p) => [
+      // Même périmètre que l'écran : période active + paiements
+      // réellement encaissés (jamais l'intégralité des paiements).
+      const data = collectedPayments.map((p) => [
         p.quittanceNumero,
         p.datePaiement,
         p.locataireNom,
         p.bienNom,
         p.proprietaireNom,
-        p.montantPaye,
+        getReceivedAmount(p),
         p.modePaiement,
         p.statut
       ]);
@@ -419,7 +429,7 @@ export function ReportsView({
               </thead>
               <tbody className="divide-y divide-[var(--border-primary)]/60">
                 {(() => {
-                  const displayList = filteredPayments.filter((p) => {
+                  const displayList = collectedPayments.filter((p) => {
                     const matchSearch =
                       p.locataireNom.toLowerCase().includes(searchFilter.toLowerCase()) ||
                       p.bienNom.toLowerCase().includes(searchFilter.toLowerCase()) ||
@@ -448,7 +458,7 @@ export function ReportsView({
                       <td className="py-3.5 px-4 text-xs text-[#E8D5B0]">{p.bienNom}</td>
                       <td className="py-3.5 px-4 text-xs text-[var(--text-secondary)]">{p.proprietaireNom}</td>
                       <td className="py-3.5 px-4 text-right font-bold text-[#10B981]">
-                        {formatCurrencyFCFA(p.montantPaye)}
+                        {formatCurrencyFCFA(getReceivedAmount(p))}
                       </td>
                       <td className="py-3.5 px-4">
                         <span className="px-2.5 py-1 rounded-lg text-xs font-medium bg-[var(--bg-card-hover)] text-[#F0EDE8] border border-[var(--border-primary)]">
@@ -516,8 +526,10 @@ export function ReportsView({
               <tbody className="divide-y divide-[var(--border-primary)]/60">
                 {owners.map((o) => {
                   const ownerBiens = properties.filter((pr) => pr.proprietaireId === o.id);
-                  const ownerPayments = payments.filter((py) => py.proprietaireId === o.id);
-                  const loyersPerçus = ownerPayments.reduce((acc, py) => acc + py.montantPaye, 0);
+                  const ownerPayments = payments.filter(
+                    (py) => py.proprietaireId === o.id && isCollectedPayment(py),
+                  );
+                  const loyersPerçus = ownerPayments.reduce((acc, py) => acc + getReceivedAmount(py), 0);
                   const commissions = Math.round((loyersPerçus * (o.tauxCommission || 10)) / 100);
 
                   return (

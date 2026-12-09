@@ -7,6 +7,11 @@ import {
 } from "./client";
 import { UserRole } from "../../types";
 import {
+  computeDailyActivity,
+  type DailyActivityRow,
+} from "../calculations/dailyAmounts";
+import { fetchAllRowsStable } from "../pagination";
+import {
   Property,
   Owner,
   Tenant,
@@ -5359,38 +5364,175 @@ export async function getOwnerCharges(
 }
 
 // ============================================================
-// RPC : Activit? quotidienne (calendrier Dashboard)
+// ACTIVITE QUOTIDIENNE (calendrier Dashboard + rapport du jour)
 // ============================================================
-export interface DailyActivity {
-  jour: string; // '2021-01-01 00:00:00+00'
-  encaissements: number;
-  nb_paiements: number;
-  decaissements: number;
-  nb_decaissements: number;
-  solde: number;
-  nb_alertes: number;
+// La ligne retournée est produite par la règle canonique
+// partagée (`src/lib/calculations/dailyAmounts.ts`) afin que la
+// case « jour » du calendrier soit STRICTEMENT égale aux totaux
+// du rapport « Opérations Caisse du jour ».
+export type DailyActivity = DailyActivityRow;
+
+/**
+ * Périmètre de données d'un mois pour la caisse — LECTURE SEULE.
+ *
+ * C'est LA fonction unique qui alimente le « Calendrier
+ * d'activité » ET le rapport « Opérations Caisse du jour » : les
+ * deux écrans lisent donc exactement les mêmes lignes, même au-
+ * delà de 500 paiements ou de 500 mouvements.
+ *
+ * Fiabilité face aux limites PostgREST :
+ *  - fenêtres `.range()` parcourues par `fetchAllRowsStable` :
+ *    l'offset avance du nombre de lignes RÉELLEMENT reçues → un
+ *    plafond serveur (`max-rows`, 1000 par défaut) plus petit que
+ *    la page ne crée aucun trou ;
+ *  - ordre STABLE : colonne business + `id` (tie-break unique) →
+ *    aucune ligne ni en double ni oubliée entre deux pages ;
+ *  - dédoublonnage par `id` en défense supplémentaire ;
+ *  - `complete: false` si une page échoue ou si l'anomalie est
+ *    détectée : l'appelant n'affiche alors AUCUN total tronqué.
+ *
+ * Aucune écriture : deux `SELECT` uniquement.
+ */
+export interface DailyScopeData {
+  payments: Payment[];
+  cashMovements: CashMovement[];
+  /** `false` → jeu potentiellement partiel (ne pas afficher de total). */
+  complete: boolean;
 }
 
+/** Taille de page demandée (≥ toute valeur raisonnable de `max-rows`). */
+export const DAILY_SCOPE_PAGE_SIZE = 500;
+
+export async function fetchDailyScope(
+  agencyId: string,
+  year: number,
+  month: number,
+): Promise<DailyScopeData> {
+  const incomplet: DailyScopeData = {
+    payments: [],
+    cashMovements: [],
+    complete: false,
+  };
+  if (!supabase || !agencyId) return incomplet;
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+    return incomplet;
+  }
+  try {
+    const monthStr = String(month).padStart(2, "0");
+    const lastDay = new Date(year, month, 0).getDate();
+    const firstDayStr = `${year}-${monthStr}-01`;
+    const lastDayStr = `${year}-${monthStr}-${String(lastDay).padStart(2, "0")}`;
+
+    // Marge d'un jour de part et d'autre pour les opérations
+    // horodatées (les paiements sont datés en jour calendrier).
+    const rangeStart = new Date(year, month - 1, 1);
+    rangeStart.setDate(rangeStart.getDate() - 1);
+    const rangeEnd = new Date(year, month - 1, lastDay + 1);
+
+    const [paymentsResult, movementsResult] = await Promise.all([
+      fetchAllRowsStable<any>({
+        fetchPage: async (offset, limit) => {
+          const { data, error } = await supabase!
+            .from("payments")
+            .select("*")
+            .eq("agency_id", agencyId)
+            .is("deleted_at", null)
+            .or(
+              `date_paiement.gte.${firstDayStr},date_paiement.lte.${lastDayStr},` +
+                `date_echeance.gte.${firstDayStr},date_echeance.lte.${lastDayStr}`,
+            )
+            .order("date_paiement", { ascending: true })
+            .order("id", { ascending: true })
+            .range(offset, offset + limit - 1);
+          if (error) {
+            console.warn("fetchDailyScope (payments):", error);
+            throw new Error(error.message);
+          }
+          return data ?? [];
+        },
+        getId: (row) => row?.id,
+        pageSize: DAILY_SCOPE_PAGE_SIZE,
+      }),
+      fetchAllRowsStable<any>({
+        fetchPage: async (offset, limit) => {
+          const { data, error } = await supabase!
+            .from("cash_movements")
+            .select("*")
+            .eq("agency_id", agencyId)
+            .gte("date_operation", rangeStart.toISOString())
+            .lt("date_operation", rangeEnd.toISOString())
+            .order("date_operation", { ascending: true })
+            .order("id", { ascending: true })
+            .range(offset, offset + limit - 1);
+          if (error) {
+            console.warn("fetchDailyScope (cash_movements):", error);
+            throw new Error(error.message);
+          }
+          return data ?? [];
+        },
+        getId: (row) => row?.id,
+        pageSize: DAILY_SCOPE_PAGE_SIZE,
+      }),
+    ]);
+
+    return {
+      payments: paymentsResult.rows.map(mapPaymentFromDb),
+      cashMovements: movementsResult.rows.map(mapCashMovementFromDb),
+      complete: paymentsResult.complete && movementsResult.complete,
+    };
+  } catch (e) {
+    console.warn("fetchDailyScope exception:", e);
+    return incomplet;
+  }
+}
+
+/**
+ * Activité quotidienne d'un mois pour une agence (calendrier).
+ *
+ * Lit le périmètre complet via `fetchDailyScope` (la même
+ * fonction que le rapport du jour), puis agrège avec la règle
+ * canonique partagée.
+ *
+ * CONTRAT D'ERREUR : si le périmètre est incomplet ou si la
+ * lecture échoue, la fonction REJETTE (throw). Elle ne retourne
+ * jamais `[]` en cas de panne : `[]` signifie « mois sans
+ * activité », ce qui est différent d'une donnée indisponible.
+ * L'appelant (DashboardCalendar) affiche alors un état d'erreur
+ * explicite au lieu de présenter des totaux à zéro comme
+ * définitifs.
+ */
 export async function getDailyActivity(
   agencyId: string,
   year: number,
   month: number,
 ): Promise<DailyActivity[]> {
-  if (!supabase || !agencyId) return [];
+  if (!agencyId) return [];
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) {
+    return [];
+  }
   try {
-    const { data, error } = await supabase.rpc("get_daily_activity", {
-      p_agency_id: agencyId,
-      p_year: year,
-      p_month: month,
-    });
-    if (error) {
-      console.warn("getDailyActivity:", error);
-      return [];
+    const scope = await fetchDailyScope(agencyId, year, month);
+    if (!scope.complete) {
+      // Périmètre partiel ou lecture en échec : on REFUSE de
+      // produire des lignes (jamais de total tronqué présenté
+      // comme définitif) et on signale l'état d'erreur à
+      // l'appelant, qui l'affiche explicitement.
+      console.warn(
+        "getDailyActivity : périmètre incomplet (pagination) — agrégation refusée.",
+      );
+      throw new Error("PÉRIMÈTRE_INCOMPLET");
     }
-    return (data as DailyActivity[]) || [];
+    return computeDailyActivity({
+      payments: scope.payments,
+      cashMovements: scope.cashMovements,
+      year,
+      month,
+    });
   } catch (e) {
     console.warn("getDailyActivity exception:", e);
-    return [];
+    // Rejet propagé : l'écran distingue « aucun mouvement »
+    // (résultat `[]` valide) de « données indisponibles ».
+    throw e instanceof Error ? e : new Error(String(e));
   }
 }
 

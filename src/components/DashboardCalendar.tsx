@@ -8,7 +8,7 @@ import {
   ArrowUpCircle, ArrowDownCircle, Wallet, Activity,
 } from 'lucide-react';
 import { getDailyActivity, DailyActivity } from '../lib/supabase/service';
-import { formatNumber, formatDate } from '../lib/utils';
+import { formatNumber, formatDate, getLocalDateString } from '../lib/utils';
 
 interface DashboardCalendarProps {
   agencyId?: string;
@@ -33,6 +33,10 @@ export const DashboardCalendar: React.FC<DashboardCalendarProps> = ({ agencyId }
   const [currentDate, setCurrentDate] = useState(new Date());
   const [activity, setActivity] = useState<DailyActivity[]>([]);
   const [loading, setLoading] = useState(false);
+  // État d'erreur : la lecture du périmètre a échoué ou est
+  // incomplète. Dans ce cas AUCUN total n'est affiché (jamais un
+  // mois vide/zéro présenté comme définitif).
+  const [loadError, setLoadError] = useState(false);
   const [selectedDay, setSelectedDay] = useState<DailyActivity | null>(null);
   const [hoveredDay, setHoveredDay] = useState<number | null>(null);
 
@@ -41,10 +45,29 @@ export const DashboardCalendar: React.FC<DashboardCalendarProps> = ({ agencyId }
 
   useEffect(() => {
     if (!agencyId) return;
+    let cancelled = false;
     setLoading(true);
+    setLoadError(false);
     getDailyActivity(agencyId, year, month)
-      .then(setActivity)
-      .finally(() => setLoading(false));
+      .then((rows) => {
+        if (cancelled) return;
+        setActivity(rows);
+        setLoadError(false);
+      })
+      .catch((error) => {
+        // Rejet volontaire de getDailyActivity : périmètre
+        // incomplet ou lecture en échec → état d'erreur visible.
+        if (cancelled) return;
+        console.warn("Calendrier d'activité :", error);
+        setActivity([]);
+        setLoadError(true);
+      })
+      .finally(() => {
+        if (!cancelled) setLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [agencyId, year, month]);
 
   const goPrevMonth = () => setCurrentDate(new Date(year, month - 2, 1));
@@ -104,7 +127,71 @@ export const DashboardCalendar: React.FC<DashboardCalendarProps> = ({ agencyId }
     ).sort((a, b) => b.jour.localeCompare(a.jour));
   }, [calendarDays]);
 
-  const todayStr = new Date().toISOString().split('T')[0];
+  // Date locale du jour : identique à celle utilisée par le
+  // rapport « Opérations Caisse du jour » (toISOString() donnait
+  // la date UTC, décalée d'un jour avant 00h00 UTC).
+  const todayStr = getLocalDateString();
+
+  // ------------------------------------------------------------
+  // ÉTAT D'ERREUR — lecture du périmètre échouée ou incomplète.
+  // On n'affiche NI les KPIs NI la grille : des totaux à zéro
+  // seraient présentés à tort comme définitifs. La navigation par
+  // mois reste disponible pour réessayer.
+  // ------------------------------------------------------------
+  if (loadError) {
+    return (
+      <div className="space-y-4">
+        <div className="p-5 rounded-2xl bg-rose-500/10 border border-rose-500/40 shadow-xl">
+          <div className="flex items-center justify-between gap-3 flex-wrap">
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-rose-500/20 text-rose-300 flex items-center justify-center">
+                <AlertTriangle className="w-5 h-5" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-white">Calendrier d'Activité</h3>
+                <p className="text-[11px] text-rose-300 font-bold">
+                  Données indisponibles — {MOIS_FR[month - 1]} {year}
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <button
+                onClick={goToday}
+                className="px-3 py-1.5 rounded-lg bg-[#1E2E45] hover:bg-[#2A3F5C] text-[#C9A96E] text-xs font-bold transition-all cursor-pointer"
+              >
+                Aujourd'hui
+              </button>
+              <button
+                onClick={goPrevMonth}
+                className="p-1.5 rounded-lg bg-[#1E2E45] hover:bg-[#2A3F5C] text-[#A8B4C4] hover:text-white transition-all cursor-pointer"
+                title="Mois précédent"
+              >
+                <ChevronLeft className="w-4 h-4" />
+              </button>
+              <div className="text-sm font-bold text-white min-w-[140px] text-center">
+                {MOIS_FR[month - 1]} {year}
+              </div>
+              <button
+                onClick={goNextMonth}
+                className="p-1.5 rounded-lg bg-[#1E2E45] hover:bg-[#2A3F5C] text-[#A8B4C4] hover:text-white transition-all cursor-pointer"
+                title="Mois suivant"
+              >
+                <ChevronRight className="w-4 h-4" />
+              </button>
+            </div>
+          </div>
+
+          <p className="mt-4 text-xs text-rose-100/90 leading-relaxed">
+            La lecture des opérations de caisse de ce mois a échoué ou n'a pas
+            pu être vérifiée comme complète. Aucun montant n'est affiché afin
+            de ne jamais présenter un total partiel comme définitif. Vérifiez
+            votre connexion puis changez de mois pour réessayer.
+          </p>
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div className="space-y-4">
@@ -178,7 +265,11 @@ export const DashboardCalendar: React.FC<DashboardCalendarProps> = ({ agencyId }
             <div>
               <h3 className="text-sm font-bold text-white">Calendrier d'Activité</h3>
               <p className="text-[11px] text-[#A8B4C4]">
-                {activity.length > 0 ? `${activeDays.length} jour(s) actif(s)` : 'Chargement...'}
+                {loading
+                  ? 'Chargement...'
+                  : activity.length > 0
+                    ? `${activeDays.length} jour(s) actif(s)`
+                    : 'Aucune activité ce mois'}
               </p>
             </div>
           </div>

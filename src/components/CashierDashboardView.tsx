@@ -9,6 +9,14 @@ import {
   ActiveTab
 } from '../types';
 import { formatCurrencyFCFA } from '../lib/calculations/financial';
+import { getLocalDateString } from '../lib/utils';
+import {
+  isCollectedPayment,
+  getReceivedAmount,
+  isCashInMovement,
+  isCashOutMovement,
+  normalizeStatusLabel,
+} from '../lib/calculations/dailyAmounts';
 import { 
   Coins, 
   Wallet, 
@@ -39,6 +47,38 @@ interface CashierDashboardViewProps {
   setActiveTab: (tab: ActiveTab) => void;
 }
 
+/**
+ * Canal de règlement d'un paiement — UN SEUL canal par paiement
+ * (aucun double comptage entre les cartes « Wave » et
+ * « Orange Money », contrairement aux filtres précédents qui
+ * combinaient modePaiement ET moyenPaiementCode en OU).
+ * Insensible à la casse et aux accents : « Espèces », « ESPÈCES »
+ * et « especes » donnent le même canal.
+ */
+function getMethodBucket(payment: Payment): string {
+  const code = normalizeStatusLabel(payment.moyenPaiementCode).replace(/[\s-]+/g, '_');
+  if (code === 'especes' || code === 'cash') return 'ESPECES';
+  if (code === 'orange_money') return 'ORANGE_MONEY';
+  if (code === 'wave') return 'WAVE';
+  if (code === 'virement' || code === 'bank_transfer') return 'VIREMENT';
+  if (code === 'cheque') return 'CHEQUE';
+  if (code === 'free_money' || code === 'autre') return 'AUTRE';
+
+  const mode = normalizeStatusLabel(payment.modePaiement);
+  if (mode.includes('orange')) return 'ORANGE_MONEY';
+  if (mode.includes('wave')) return 'WAVE';
+  if (mode.includes('mobile')) {
+    const reference = `${payment.referenceTransaction || ''} ${payment.transactionReference || ''}`.toUpperCase();
+    return reference.includes('ORANGE') || reference.includes('OM')
+      ? 'ORANGE_MONEY'
+      : 'WAVE';
+  }
+  if (mode.includes('virement')) return 'VIREMENT';
+  if (mode.includes('cheque')) return 'CHEQUE';
+  if (mode.includes('especes') || mode.includes('cash')) return 'ESPECES';
+  return 'AUTRE';
+}
+
 export function CashierDashboardView({
   payments,
   tenants,
@@ -50,38 +90,63 @@ export function CashierDashboardView({
   onOpenReceipt,
   setActiveTab,
 }: CashierDashboardViewProps) {
-  // Financial computations
-  const totalEncaisseMois = payments
-    .filter((p) => p.statut === 'Payé' || p.statut === 'Partiel')
-    .reduce((sum, p) => sum + p.montantPaye, 0);
+  // ============================================================
+  // FINANCIAL COMPUTATIONS — règle canonique partagée
+  // (src/lib/calculations/dailyAmounts.ts)
+  // ============================================================
+  const todayStr = getLocalDateString();
+  const currentMonthStr = todayStr.substring(0, 7);
+
+  // « Encaissements du Mois » : strictement le mois en cours et
+  // paiements réellement encaissés (Payé/Partiel, vérification
+  // validée — ni en attente, ni rejeté, ni annulé).
+  const encaissementsDuMois = payments.filter(
+    (p) => (p.datePaiement || '').startsWith(currentMonthStr) && isCollectedPayment(p),
+  );
+  const totalEncaisseMois = encaissementsDuMois.reduce(
+    (sum, p) => sum + getReceivedAmount(p),
+    0,
+  );
+  const nbEncaissementsDuMois = encaissementsDuMois.length;
 
   const totalImpayes = tenants.reduce((sum, t) => sum + (t.arrieresCumules || 0), 0);
   const unpaidTenantsCount = tenants.filter((t) => t.statut === 'Impayé' || t.statut === 'Retard').length;
 
-  // Breakdown by payment method
-  const totalEspeces = payments
-    .filter((p) => p.modePaiement === 'Espèces' && (p.statut === 'Payé' || p.statut === 'Partiel'))
-    .reduce((sum, p) => sum + p.montantPaye, 0);
+  // Répartition par moyen de règlement : chaque paiement appartient
+  // à UN SEUL canal, sur le même périmètre que le total ci-dessus.
+  const canaux = encaissementsDuMois.reduce(
+    (acc, p) => {
+      acc[getMethodBucket(p)] += getReceivedAmount(p);
+      return acc;
+    },
+    {
+      ESPECES: 0,
+      WAVE: 0,
+      ORANGE_MONEY: 0,
+      VIREMENT: 0,
+      CHEQUE: 0,
+      AUTRE: 0,
+    } as Record<string, number>,
+  );
 
-  const totalWave = payments
-    .filter((p) => (p.modePaiement === 'Mobile Money' || p.modePaiement === 'Wave' || p.moyenPaiementCode === 'WAVE') && (p.statut === 'Payé' || p.statut === 'Partiel'))
-    .reduce((sum, p) => sum + p.montantPaye, 0);
+  const totalEspeces = canaux.ESPECES;
+  const totalWave = canaux.WAVE;
+  const totalOM = canaux.ORANGE_MONEY;
+  const totalVirement = canaux.VIREMENT;
+  const totalCheque = canaux.CHEQUE;
+  const totalAutresCanaux = canaux.AUTRE;
 
-  const totalOM = payments
-    .filter((p) => (p.modePaiement === 'Orange Money' || p.moyenPaiementCode === 'ORANGE_MONEY') && (p.statut === 'Payé' || p.statut === 'Partiel'))
-    .reduce((sum, p) => sum + p.montantPaye, 0);
-
-  const totalVirement = payments
-    .filter((p) => p.modePaiement === 'Virement' && (p.statut === 'Payé' || p.statut === 'Partiel'))
-    .reduce((sum, p) => sum + p.montantPaye, 0);
-
-  const totalCheque = payments
-    .filter((p) => p.modePaiement === 'Chèque' && (p.statut === 'Payé' || p.statut === 'Partiel'))
-    .reduce((sum, p) => sum + p.montantPaye, 0);
-
-  // Cash Register metrics
-  const cashEntries = cashMovements.filter((m) => m.type === 'ENTREE' && m.statut === 'Validé').reduce((sum, m) => sum + m.montant, 0);
-  const cashExits = cashMovements.filter((m) => m.type === 'SORTIE' && m.statut === 'Validé').reduce((sum, m) => sum + m.montant, 0);
+  // Cash Register metrics — tiroir de caisse : les ENCAISSEMENT
+  // (loyers reçus en espèces) sont des ENTRÉES physiques et les
+  // DECAISSEMENT des SORTIES (les filtres précédents ne
+  // prenaient que ENTREE/SORTIE et ignoraient donc les loyers
+  // versés au tiroir).
+  const cashEntries = cashMovements
+    .filter((m) => isCashInMovement(m) && m.statut === 'Validé')
+    .reduce((sum, m) => sum + m.montant, 0);
+  const cashExits = cashMovements
+    .filter((m) => isCashOutMovement(m) && m.statut === 'Validé')
+    .reduce((sum, m) => sum + m.montant, 0);
   const initialCash = cashClosings.length > 0 ? cashClosings[0].soldeReel : 0;
   const currentCashInDrawer = initialCash + cashEntries - cashExits;
 
@@ -152,7 +217,7 @@ export function CashierDashboardView({
           <div className="mt-3">
             <div className="text-2xl font-bold text-white">{formatCurrencyFCFA(totalEncaisseMois)}</div>
             <div className="text-xs text-slate-400 mt-1">
-              Tous canaux confondus ({payments.filter(p => p.statut === 'Payé').length} reçus)
+              Tous canaux confondus ({nbEncaissementsDuMois} reçus)
             </div>
           </div>
         </div>
@@ -207,7 +272,7 @@ export function CashierDashboardView({
           </button>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-3">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
           {/* Espèces */}
           <div className="p-4 rounded-xl bg-emerald-500/5 border border-emerald-500/20">
             <div className="flex items-center gap-2 text-xs font-bold text-emerald-400">
@@ -234,7 +299,7 @@ export function CashierDashboardView({
               <Smartphone className="w-4 h-4" />
               <span>Orange Money</span>
             </div>
-            <div className="text-lg font-bold text-white mt-2">{formatCurrencyFCFA(totalOM || 120000)}</div>
+            <div className="text-lg font-bold text-white mt-2">{formatCurrencyFCFA(totalOM)}</div>
             <div className="text-[11px] text-slate-400 mt-0.5">Code Marchand OM</div>
           </div>
 
@@ -257,6 +322,18 @@ export function CashierDashboardView({
             <div className="text-lg font-bold text-white mt-2">{formatCurrencyFCFA(totalCheque)}</div>
             <div className="text-[11px] text-slate-400 mt-0.5">En compensation</div>
           </div>
+
+          {/* Autres canaux (Free Money, non classés…) : sans cette
+              carte, la somme des canaux était inférieure au total
+              « Encaissements du Mois ». */}
+          <div className="p-4 rounded-xl bg-slate-500/5 border border-slate-500/20">
+            <div className="flex items-center gap-2 text-xs font-bold text-slate-300">
+              <FileText className="w-4 h-4" />
+              <span>Autres canaux</span>
+            </div>
+            <div className="text-lg font-bold text-white mt-2">{formatCurrencyFCFA(totalAutresCanaux)}</div>
+            <div className="text-[11px] text-slate-400 mt-0.5">Free Money / non classés</div>
+          </div>
         </div>
       </div>
 
@@ -278,7 +355,7 @@ export function CashierDashboardView({
           </div>
 
           <div className="divide-y divide-white/5">
-            {payments.slice(0, 5).map((pay) => (
+            {payments.filter(isCollectedPayment).slice(0, 5).map((pay) => (
               <div key={pay.id} className="py-3 flex items-center justify-between gap-3 text-xs">
                 <div>
                   <div className="font-bold text-white">{pay.locataireNom}</div>
@@ -289,7 +366,7 @@ export function CashierDashboardView({
                 </div>
 
                 <div className="text-right">
-                  <div className="font-bold text-white text-sm">{formatCurrencyFCFA(pay.montantPaye)}</div>
+                  <div className="font-bold text-white text-sm">{formatCurrencyFCFA(getReceivedAmount(pay))}</div>
                   <button
                     onClick={() => onOpenReceipt(pay)}
                     className="mt-1 px-2.5 py-1 bg-white/5 hover:bg-white/10 text-slate-200 rounded-lg text-[11px] font-semibold border border-white/10 cursor-pointer"
@@ -323,12 +400,12 @@ export function CashierDashboardView({
                 <div className="flex items-center gap-3">
                   <div
                     className={`w-7 h-7 rounded-lg flex items-center justify-center font-bold ${
-                      mov.type === 'ENTREE'
+                      isCashInMovement(mov)
                         ? 'bg-emerald-500/20 text-emerald-400'
                         : 'bg-rose-500/20 text-rose-400'
                     }`}
                   >
-                    {mov.type === 'ENTREE' ? <ArrowDownRight className="w-4 h-4" /> : <ArrowUpRight className="w-4 h-4" />}
+                    {isCashInMovement(mov) ? <ArrowDownRight className="w-4 h-4" /> : <ArrowUpRight className="w-4 h-4" />}
                   </div>
                   <div>
                     <div className="font-bold text-white line-clamp-1">{mov.description}</div>
@@ -339,10 +416,10 @@ export function CashierDashboardView({
                 <div className="text-right">
                   <span
                     className={`font-bold ${
-                      mov.type === 'ENTREE' ? 'text-emerald-400' : 'text-rose-400'
+                      isCashInMovement(mov) ? 'text-emerald-400' : 'text-rose-400'
                     }`}
                   >
-                    {mov.type === 'ENTREE' ? '+' : '-'} {formatCurrencyFCFA(mov.montant)}
+                    {isCashInMovement(mov) ? '+' : '-'} {formatCurrencyFCFA(mov.montant)}
                   </span>
                 </div>
               </div>

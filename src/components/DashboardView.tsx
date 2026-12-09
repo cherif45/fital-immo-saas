@@ -31,6 +31,7 @@ import {
   ActiveTab,
 } from '../types';
 import { formatCurrency, formatNumber, formatDate } from '../lib/utils';
+import { isCollectedPayment, getReceivedAmount } from '../lib/calculations/dailyAmounts';
 import { DashboardCalendar } from './DashboardCalendar';
 
 interface DashboardViewProps {
@@ -121,13 +122,10 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   // ============================================================
   // MÉTRIQUES
   // ============================================================
-  const isCollectedPayment = (payment: Payment) =>
-    (payment.statut === 'Payé' || payment.statut === 'Partiel') &&
-    payment.verificationStatut !== 'en_attente' &&
-    payment.verificationStatut !== 'rejete';
-  const getReceivedAmount = (payment: Payment) =>
-    Number.isFinite(payment.montantPaye) ? Math.max(0, payment.montantPaye) : 0;
-
+  // Règle d'encaissement canonique partagée avec le rapport
+  // « Opérations Caisse du jour » et le Calendrier d'activité
+  // (src/lib/calculations/dailyAmounts.ts) : statut Payé/Partiel,
+  // vérification validée (ni en attente, ni rejeté, ni annulé).
   const filteredPayments = payments.filter(
     (p) => isCollectedPayment(p) && isInPeriod(p.datePaiement)
   );

@@ -2,6 +2,15 @@ import React, { useMemo } from 'react';
 import { X, Printer, Calendar, Download } from 'lucide-react';
 import { CashMovement, Invoice, Payment, Tenant, UserAccount } from '../types';
 import { formatNumber, getCalendarDate } from '../lib/utils';
+import {
+  filterPaymentsOfDay,
+  filterCashMovementsOfDay,
+  isPaymentLinkedMovement,
+  isCollectedPayment,
+  getReceivedAmount,
+  isCountableCashIn,
+  isCountableCashOut,
+} from '../lib/calculations/dailyAmounts';
 
 interface DailyCashReportModalProps {
   date: string; // YYYY-MM-DD
@@ -13,6 +22,13 @@ interface DailyCashReportModalProps {
   tenants?: Tenant[];
   currentUser: UserAccount;
   onClose: () => void;
+  /**
+   * true → le périmètre complet du jour n'a pas pu être lu
+   * (lecture échouée ou incomplète) : le rapport affiche alors les
+   * données déjà en mémoire. Ce repli est SIGNALÉ ci-dessous — il
+   * n'est jamais présenté silencieusement comme à jour.
+   */
+  scopeFallback?: boolean;
 }
 
 // Helper : montant en lettres
@@ -108,20 +124,22 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
   tenants,
   currentUser,
   onClose,
+  scopeFallback = false,
 }) => {
   // ============================================================
-  // FILTRAGE PAR DATE
+  // FILTRAGE PAR DATE — RÈGLE CANONIQUE PARTAGÉE
+  // (mêmes fonctions que le Calendrier d'activité du tableau de
+  //  bord : src/lib/calculations/dailyAmounts.ts)
+  // Les totaux de ce rapport sont donc strictement égaux à la
+  // case « jour » du calendrier pour les mêmes données.
   // ============================================================
-  const loyersEncaisses = useMemo(() => payments
-    .filter((p) => {
-      const d = getCalendarDate(p.datePaiement || p.dateHeurePaiement);
-      return d === date && Number(p.montantPaye || 0) > 0;
-    })
+  const loyersEncaisses = useMemo(() => filterPaymentsOfDay(payments, date)
+    .filter((p) => isCollectedPayment(p) && getReceivedAmount(p) > 0)
     .map((p) => ({
       id: p.id,
       type: 'ENTREE' as const,
       categorie: 'ENCAISSEMENT_LOYER' as const,
-      montant: Number(p.montantPaye || 0),
+      montant: getReceivedAmount(p),
       beneficiaireOuPayeur: p.locataireNom,
       justificatifRef: p.quittanceNumero || p.ref,
       // Référence du LOCAITAIRE (Tenant.ref) : c'est elle qui doit apparaître
@@ -151,31 +169,29 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
   );
   const mouvementsDuJour = useMemo(
     () =>
-      cashMovements.filter((movement) => {
-        const d = getCalendarDate(
-          movement.dateOperation || movement.dateHeure || movement.createdAt,
-        );
-        const isPaymentMovement =
-          Boolean(movement.paiementId) ||
-          Boolean(
-            movement.justificatifRef &&
-              paymentReceiptReferences.has(movement.justificatifRef),
-          );
-        return d === date && !isPaymentMovement;
-      }),
+      filterCashMovementsOfDay(cashMovements, date).filter(
+        (movement) =>
+          !isPaymentLinkedMovement(movement, paymentReceiptReferences),
+      ),
     [cashMovements, date, paymentReceiptReferences],
   );
 
-  const autresEncaissements = mouvementsDuJour.filter(
-    (m) => m.type === 'ENTREE' || m.type === 'ENCAISSEMENT'
+  // Un mouvement annulé (paiement annulé, saisie annulée) ou sans
+  // montant strictement positif n'est jamais comptabilisé.
+  const autresEncaissements = mouvementsDuJour.filter((m) =>
+    isCountableCashIn(m, paymentReceiptReferences),
   );
 
   const decaissementsProprietaire = mouvementsDuJour.filter(
-    (m) => (m.type === 'SORTIE' || m.type === 'DECAISSEMENT') && m.categorie === 'AVANCE_PROPRIETAIRE'
+    (m) =>
+      isCountableCashOut(m, paymentReceiptReferences) &&
+      m.categorie === 'AVANCE_PROPRIETAIRE',
   );
 
   const autresDecaissements = mouvementsDuJour.filter(
-    (m) => (m.type === 'SORTIE' || m.type === 'DECAISSEMENT') && m.categorie !== 'AVANCE_PROPRIETAIRE'
+    (m) =>
+      isCountableCashOut(m, paymentReceiptReferences) &&
+      m.categorie !== 'AVANCE_PROPRIETAIRE',
   );
 
   // ============================================================
@@ -308,6 +324,22 @@ export const DailyCashReportModal: React.FC<DailyCashReportModalProps> = ({
             </button>
           </div>
         </div>
+
+        {/* REPLI SIGNALÉ — affiché à l'écran ET à l'impression :
+            le lecteur doit savoir que les totaux proviennent des
+            dernières données chargées, non d'une lecture complète
+            du périmètre du jour. */}
+        {scopeFallback && (
+          <div
+            role="alert"
+            className="mx-5 mt-4 rounded-xl border border-amber-500/50 bg-amber-500/15 px-4 py-3 text-[11px] font-bold leading-relaxed text-amber-200"
+          >
+            ⚠ Données non confirmées — la lecture complète des opérations du
+            jour a échoué ou n'a pas pu être vérifiée. Ce rapport s'appuie sur
+            les dernières données chargées : les totaux ci-dessous peuvent être
+            incomplets et ne doivent pas être utilisés comme solde définitif.
+          </div>
+        )}
 
         {/* Document imprimable */}
         <div className="daily-cash-report-content p-8 bg-white text-neutral-900 overflow-y-auto print:p-4">

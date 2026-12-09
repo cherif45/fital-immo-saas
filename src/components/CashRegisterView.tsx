@@ -1,6 +1,11 @@
-import { paginateTable } from '../lib/supabase/service';
+import { paginateTable, fetchDailyScope, type DailyScopeData } from '../lib/supabase/service';
 import { DailyCashReportModal } from './DailyCashReportModal';
 import { getLocalDateString } from '../lib/utils';
+import {
+  isCashInMovement,
+  isCashOutMovement,
+  isCancelledMovement,
+} from '../lib/calculations/dailyAmounts';
 
 import React, { useState } from 'react';
 
@@ -232,7 +237,59 @@ export function CashRegisterView({
     ? serverMovements
     : cashMovements;
 
+  // ------------------------------------------------------------
+  // PÉRIMÈTRE DU RAPPORT DU JOUR — mêmes requêtes que le
+  // Calendrier d'activité (`fetchDailyScope`) : fenêtres .range()
+  // parcourues jusqu'à la page vide, ordre stable (colonne
+  // business + id), dédoublonnage par identifiant. Les deux
+  // écrans lisent donc exactement les MÊMES lignes, même au-delà
+  // de 500 paiements ou de 500 mouvements de caisse.
+  //  - le rapport ne s'ouvre qu'après résolution du périmètre :
+  //    aucun affichage tronqué pendant le chargement ;
+  //  - si la lecture échoue, repli sur les données déjà en
+  //    mémoire (comportement antérieur), jamais de crash.
+  // ------------------------------------------------------------
+  const reportDate = getLocalDateString();
+  const [reportScope, setReportScope] = useState<DailyScopeData | null>(null);
+  const [reportScopeReady, setReportScopeReady] = useState(false);
 
+  React.useEffect(() => {
+    // Sans agence (mode local / hors ligne) : pas de périmètre
+    // distant, on affiche les données déjà en mémoire.
+    if (!currentUser?.agencyId) {
+      setReportScope(null);
+      setReportScopeReady(true);
+      return;
+    }
+    if (!showDailyReport) return;
+    let cancelled = false;
+    const [year, month] = reportDate.split('-').map(Number);
+    setReportScope(null);
+    setReportScopeReady(false);
+    fetchDailyScope(currentUser.agencyId, year, month)
+      .then((scope) => {
+        if (cancelled) return;
+        if (scope.complete) {
+          setReportScope(scope);
+        } else {
+          console.warn(
+            "Rapport du jour : périmètre incomplet — affichage des données déjà chargées.",
+          );
+        }
+      })
+      .catch((error) => {
+        console.warn("Rapport du jour :", error);
+      })
+      .finally(() => {
+        // Le rapport ne s'ouvre qu'une fois le périmètre résolu :
+        // jamais d'écran affiché avec des données tronquées
+        // pendant que le calendrier affiche le périmètre complet.
+        if (!cancelled) setReportScopeReady(true);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [showDailyReport, currentUser?.agencyId, reportDate]);
 
   // Initial cash balance (fond de caisse basé sur la dernière clôture ou 0)
 
@@ -244,7 +301,7 @@ export function CashRegisterView({
 
   const totalEntries = displayMovements
 
-    .filter((m) => m.type === 'ENTREE' || m.type === 'ENCAISSEMENT')
+    .filter((m) => isCashInMovement(m) && !isCancelledMovement(m))
 
     .reduce((sum, m) => sum + m.montant, 0);
 
@@ -252,7 +309,7 @@ export function CashRegisterView({
 
   const totalExits = displayMovements
 
-    .filter((m) => m.type === 'SORTIE' || m.type === 'DECAISSEMENT')
+    .filter((m) => isCashOutMovement(m) && !isCancelledMovement(m))
 
     .reduce((sum, m) => sum + m.montant, 0);
 
@@ -1114,19 +1171,27 @@ export function CashRegisterView({
 
 
 
-      {showDailyReport && (
+      {showDailyReport && !reportScopeReady && (
+        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-[#162133] border border-[#C9A96E]/30 rounded-2xl px-6 py-5 text-sm font-bold text-[#E8D5B0]">
+            Chargement des opérations de caisse du jour…
+          </div>
+        </div>
+      )}
+
+      {showDailyReport && reportScopeReady && (
         <DailyCashReportModal
-          date={(() => {
-            const today = new Date();
-            return today.getFullYear() + "-" +
-              String(today.getMonth() + 1).padStart(2, "0") + "-" +
-              String(today.getDate()).padStart(2, "0");
-          })()}
-          cashMovements={displayMovements}
-          payments={payments}
+          date={reportDate}
+          cashMovements={reportScope ? reportScope.cashMovements : displayMovements}
+          payments={reportScope ? reportScope.payments : payments}
           invoices={invoices}
           tenants={tenants}
           currentUser={currentUser}
+          // Repli visible : true tant que le périmètre complet n'a
+          // pas été lu (agence connectée uniquement). Le rapport
+          // signale alors explicitement ses données comme non
+          // confirmées au lieu de les présenter comme à jour.
+          scopeFallback={Boolean(currentUser?.agencyId) && !reportScope}
           onClose={() => setShowDailyReport(false)}
         />
       )}

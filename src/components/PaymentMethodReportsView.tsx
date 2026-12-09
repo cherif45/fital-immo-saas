@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Payment, PaymentMethodConfig, Owner, Property, Tenant } from '../types';
 import { formatCurrencyFCFA } from '../lib/calculations/financial';
 import { mapPaymentFromDb, paginateTable } from '../lib/supabase/service';
+import { isCollectedPayment, getReceivedAmount } from '../lib/calculations/dailyAmounts';
 import { 
   BarChart3, 
   Download, 
@@ -100,18 +101,14 @@ export function PaymentMethodReportsView({
     return 'ESPECES';
   };
 
+  // Règle d'encaissement canonique partagée (voir
+  // src/lib/calculations/dailyAmounts.ts) : Payé/Partiel,
+  // vérification validée, montantPaye avec repli montantTotal.
   const validPayments = displayPayments
-    .filter(
-      (payment) =>
-        (payment.statut === 'Payé' || payment.statut === 'Partiel') &&
-        payment.verificationStatut !== 'en_attente' &&
-        payment.verificationStatut !== 'rejete',
-    )
+    .filter(isCollectedPayment)
     .map((payment) => ({
       ...payment,
-      montantPaye:
-        Number(payment.montantPaye) ||
-        (payment.statut === 'Payé' ? Number(payment.montantTotal) || 0 : 0),
+      montantPaye: getReceivedAmount(payment),
     }));
   const filteredPayments = validPayments.filter((p) => {
     const matchMethod = selectedMethod === 'ALL' || getMethodCode(p) === selectedMethod;
