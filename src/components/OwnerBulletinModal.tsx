@@ -16,8 +16,20 @@ import {
   AgencySettings,
 } from "../types";
 import { formatNumber, formatDate } from "../lib/utils";
-import { buildDecaissementsLignes } from "../lib/bulletinScope";
-import { selectionnerArrieres, type LigneArriere } from "../lib/bulletinArrieres";
+import {
+  buildDecaissementsLignes,
+  type BuildingScope,
+} from "../lib/bulletinScope";
+import {
+  construireCandidatsArrieres,
+  filtrerArrieresParBien,
+  ajouterArrieresManuelles,
+  retirerArriereManuelle,
+  idsArrieresAjoutes,
+  type ArriereAjoutee,
+} from "../lib/bulletinArrieresManuels";
+import { numeroterLocataires } from "../lib/bulletinNumerotation";
+import { OwnerBulletinArrieresPicker } from "./OwnerBulletinArrieresPicker";
 import {
   selectChargesBulletin,
   referencesChargesCouvertes,
@@ -212,16 +224,14 @@ interface LoyerLigne {
   estNonPayeur: boolean;
 }
 
-interface ArriereLigne {
-  /** Id du paiement d'origine : clé stable de la ligne (aucune modification du paiement). */
-  id: string;
-  locataire: string;
-  ref: string;
-  reglement: number;
-  arrieres: number;
-  net: number;
-  observations: string;
-}
+/**
+ * Ligne d'arriérés du bulletin : AUCUN locataire n'est ajouté
+ * automatiquement. Le bulletin ne contient que les lignes ajoutées
+ * MANUELLEMENT via le sélecteur (`OwnerBulletinArrieresPicker`),
+ * typées par `ArriereAjoutee` (voir `bulletinArrieresManuels`).
+ * Les candidats restent disponibles pour l'ajout mais ne sont jamais
+ * rendus d'eux-mêmes.
+ */
 
 /** Personnalisation saisie manuellement pour une ligne d'arriérés. */
 interface ArrierePersonnalisation {
@@ -482,6 +492,17 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
     valeurs: {},
   });
   const [selectedBuildingId, setSelectedBuildingId] = useState<string>("");
+  // ── ARRIÉRÉS AJOUTÉS MANUELLEMENT (nouveau sélecteur) ──────────
+  // Aucun ajout automatique : `showArrieresPicker` ouvre la fenêtre de
+  // sélection, `arrieresCochees` mémorise les cases cochées, et
+  // `arrieresAjoutesLocales` sert de source locale UNIQUEMENT lorsque
+  // `onSaveBulletinDetails` n'est pas disponible (repli sans écriture).
+  const [showArrieresPicker, setShowArrieresPicker] = useState(false);
+  const [arrieresCochees, setArrieresCochees] = useState<string[]>([]);
+  const [
+    arrieresAjoutesLocales,
+    setArrieresAjoutesLocales,
+  ] = useState<ArriereAjoutee[] | null>(null);
 
   const ownerProperties = displayProperties.filter(
     (p) => p.proprietaireId === owner.id,
@@ -495,14 +516,31 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
       setSelectedBuildingId(ownerBuildings[0].id);
     }
   }, [ownerBuildings.length, selectedBuildingId]);
-  const ownerUnits = displayUnits.filter((u) => {
-    if (selectedBuildingId && u.buildingId !== selectedBuildingId) return false;
+  // Toutes les unités du propriétaire (INDÉPENDAMMENT de l'immeuble
+  // sélectionné) : elles servent de périmètre aux arriérés candidats.
+  const ownerUnitsAll = displayUnits.filter((u) => {
     // Unit direct propriétaire
     if (u.proprietaireId === owner.id) return true;
     // Fallback : via le bâtiment
     const b = displayBuildings.find((bb) => bb.id === u.buildingId);
     return b?.proprietaireId === owner.id;
   });
+  // Unités affichées dans le bulletin : restreintes à l'immeuble choisi.
+  const ownerUnits = ownerUnitsAll.filter(
+    (u) => !selectedBuildingId || u.buildingId === selectedBuildingId,
+  );
+
+  // Périmètre « immeuble » du bulletin (règles 1-7 de `bulletinScope`),
+  // réutilisé pour isoler les arriérés par identifiant de bien.
+  const scopeBulletin: BuildingScope = useMemo(
+    () => ({
+      selectedBuildingId,
+      units: displayUnits,
+      properties: displayProperties,
+      buildings: displayBuildings,
+    }),
+    [selectedBuildingId, displayUnits, displayProperties, displayBuildings],
+  );
   // Le taux de commission prioritaire est celui de l'immeuble sélectionné.
   // Si l'immeuble n'en a pas, on retombe sur le taux du propriétaire.
   const selectedBuildingForCommission = selectedBuildingId
@@ -884,67 +922,173 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
         : {};
     }, [detailsBulletin]);
 
-  const arrieresData: ArriereLigne[] = useMemo(() => {
-    // Anomalie 3 : seuls les loyers des périodes antérieures qui
-    // présentent encore un solde RÉELLEMENT impayé figurent ici.
-    // Un paiement intégralement réglé est exclu, un paiement partiel
-    // n'apparaît que pour son solde restant, et les périodes futures
-    // (avances) ne sont jamais des arriérés. Voir `bulletinArrieres`.
-    const biensDuProprietaire: Array<string | undefined> = [
-      ...ownerUnits.map((u) => u.id),
-      ...ownerProperties.map((pr) => pr.id),
-    ];
-    const impayes: Array<LigneArriere<Payment>> = selectionnerArrieres(
-      displayPayments,
-      {
+  // ============================================================
+  // ARRIÉRÉS — AUCUN AJOUT AUTOMATIQUE (nouvelle règle métier)
+  // ------------------------------------------------------------
+  // `arrieresCandidats` = SEULEMENT la liste proposée dans la fenêtre
+  // de sélection. Elle n'est JAMAIS rendue dans le bulletin d'elle-
+  // même. Le bulletin n'affiche que `arrieresAjoutes`, composée
+  // exclusivement par un clic explicite de l'utilisateur.
+  // Les calculs d'arriérés (`selectionnerArrieres`), les impayés, les
+  // historiques et les soldes restent INTACTS : seule la composition
+  // du bulletin change.
+  // ============================================================
+  const arrieresCandidats: ArriereAjoutee[] = useMemo(
+    () =>
+      construireCandidatsArrieres({
+        paiements: displayPayments,
         periodeBulletin: bulletinPeriod,
         proprietaireId: owner.id,
-        biens: biensDuProprietaire,
-      },
-    );
+        biens: [
+          ...ownerUnitsAll.map((u) => u.id),
+          ...ownerProperties.map((pr) => pr.id),
+          ...ownerBuildings.map((b) => b.id),
+        ],
+        scope: scopeBulletin,
+        trouverRef: (locataireId) =>
+          displayTenants.find((t) => t.id === locataireId)?.ref,
+        trouverBienNom: (bienId) => {
+          const unite = ownerUnitsAll.find((u) => u.id === bienId);
+          if (unite) return unite.nom;
+          const bien = ownerProperties.find((p) => p.id === bienId);
+          if (bien) return bien.nom;
+          return ownerBuildings.find((b) => b.id === bienId)?.nom;
+        },
+        observations: getObservationPeriode,
+      }),
+    [
+      displayPayments,
+      displayTenants,
+      owner,
+      ownerUnitsAll,
+      ownerProperties,
+      ownerBuildings,
+      scopeBulletin,
+      bulletinPeriod,
+    ],
+  );
 
-    return impayes.map(({ paiement: p, montantDu }) => {
-      const tenantRef = displayTenants.find((t) => t.id === p.locataireId)?.ref;
-      return {
-        id: p.id,
-        locataire: p.locataireNom,
-        ref: tenantRef || "—",
-        // Le loyer de la période du bulletin est déjà crédité dans la
-        // rubrique des loyers courants : on ne crédite JAMAIS un
-        // règlement antérieur (ce serait un double paiement).
-        reglement: 0,
-        arrieres: montantDu,
-        net: 0,
-        observations: getObservationPeriode(p.periode),
-      };
-    });
+  /**
+   * Lignes d'arriérés ajoutées MANUELLEMENT, relues depuis
+   * `detailsBulletin.arrieresAjoutes` (même mécanisme de persistance
+   * que `encaissementsManuels`, aucune écriture comptable).
+   */
+  const arrieresAjoutesPersistees: ArriereAjoutee[] = useMemo(() => {
+    const source = detailsBulletin.arrieresAjoutes;
+    if (!Array.isArray(source)) return [];
+    return source
+      .filter(
+        (ligne: any) =>
+          !!ligne &&
+          typeof ligne === "object" &&
+          typeof ligne.id === "string" &&
+          ligne.id !== "" &&
+          (!ligne.proprietaireId || ligne.proprietaireId === owner.id) &&
+          (!ligne.periode || isSamePeriod(ligne.periode, bulletinPeriod)),
+      )
+      .map(
+        (ligne: any): ArriereAjoutee => ({
+          id: String(ligne.id),
+          locataire: String(ligne.locataire || "—"),
+          ref: String(ligne.ref || "—"),
+          reglement: Number(ligne.reglement) || 0,
+          arrieres: Number(ligne.arrieres) || 0,
+          net: Number(ligne.net) || 0,
+          observations: String(ligne.observations || ""),
+          bienId: ligne.bienId ? String(ligne.bienId) : undefined,
+          bienNom: ligne.bienNom ? String(ligne.bienNom) : undefined,
+          immeubleId: ligne.immeubleId ? String(ligne.immeubleId) : undefined,
+          proprietaireId: String(ligne.proprietaireId || owner.id),
+          periode: String(ligne.periode || bulletinPeriod),
+          ajouteLe: ligne.ajouteLe ? String(ligne.ajouteLe) : undefined,
+        }),
+      );
+  }, [detailsBulletin, owner.id, bulletinPeriod]);
+
+  /**
+   * Composition effective du tableau « Arriérés » : la source
+   * persistée (ou locale, à défaut de callback) ISOLÉE par le périmètre
+   * de l'immeuble sélectionné — aucune ligne d'un autre bien.
+   */
+  const arrieresAjoutes: ArriereAjoutee[] = useMemo(
+    () =>
+      filtrerArrieresParBien(
+        arrieresAjoutesLocales ?? arrieresAjoutesPersistees,
+        scopeBulletin,
+      ),
+    [arrieresAjoutesLocales, arrieresAjoutesPersistees, scopeBulletin],
+  );
+
+  /** Identifiants déjà dans le bulletin (anti-doublon à l'ajout). */
+  const arrieresAjoutesIds = idsArrieresAjoutes(arrieresAjoutes);
+
+  /**
+   * NUMÉROTATION DES LOCATAIRES (colonne « N° »).
+   * Numérotation globale de TOUT le bulletin, dans l'ordre
+   * d'affichage : d'abord les lignes de loyers (tableau 2), puis
+   * les lignes d'arriérés ajoutées MANUELLEMENT (tableau 3).
+   * Un même locataire présent dans les deux tableaux garde le
+   * MÊME numéro (jamais compté deux fois) ; après un retrait,
+   * tout est recalculé automatiquement. Aucune donnée locataire
+   * n'est modifiée — voir `src/lib/bulletinNumerotation.ts`.
+   */
+  const numerosLocataires = useMemo(
+    () =>
+      numeroterLocataires([
+        ...loyersData.map((l) => ({ ref: l.locataireRef, nom: l.locataire })),
+        ...arrieresAjoutes.map((a) => ({ ref: a.ref, nom: a.locataire })),
+      ]),
+    [loyersData, arrieresAjoutes],
+  );
+
+  // ── CHANGEMENT DE BIEN (scénario D) ────────────────────────────
+  // Recalcul complet : les lignes hors du nouvel immeuble sont
+  // RÉELLEMENT retirées de la composition (pas seulement masquées),
+  // et la sélection en cours est vidée.
+  React.useEffect(() => {
+    const base = arrieresAjoutesLocales ?? arrieresAjoutesPersistees;
+    const conservees = filtrerArrieresParBien(base, scopeBulletin);
+    if (conservees.length === base.length) return;
+    if (onSaveBulletinDetails) {
+      setArrieresAjoutesLocales(null);
+      onSaveBulletinDetails(owner.id, bulletinPeriod, {
+        arrieresAjoutes: conservees,
+      });
+    } else {
+      setArrieresAjoutesLocales(conservees);
+    }
   }, [
-    displayPayments,
-    owner,
-    ownerUnits,
-    ownerProperties,
-    displayTenants,
+    scopeBulletin,
+    arrieresAjoutesLocales,
+    arrieresAjoutesPersistees,
+    onSaveBulletinDetails,
+    owner.id,
     bulletinPeriod,
   ]);
 
+  React.useEffect(() => {
+    setArrieresCochees([]);
+    setShowArrieresPicker(false);
+  }, [selectedBuildingId]);
+
   /** Montant net réellement affiché pour une ligne d'arriérés. */
-  const getArriereNet = (a: ArriereLigne): number => {
+  const getArriereNet = (a: ArriereAjoutee): number => {
     const saisie = arrieresPersonnalises[a.id]?.net;
     if (saisie === undefined || saisie === "") return a.net;
     const montant = Number(saisie);
     return Number.isSafeInteger(montant) && montant >= 0 ? montant : a.net;
   };
   /** Observation réellement affichée pour une ligne d'arriérés. */
-  const getArriereObservation = (a: ArriereLigne): string =>
+  const getArriereObservation = (a: ArriereAjoutee): string =>
     arrieresPersonnalises[a.id]?.observations ?? a.observations;
 
-  const totalArrieres = arrieresData.reduce((sum, a) => sum + a.reglement, 0);
+  const totalArrieres = arrieresAjoutes.reduce((sum, a) => sum + a.reglement, 0);
   /** Somme des soldes réellement impayés (colonne « Arriérés »). */
-  const totalArrieresDu = arrieresData.reduce(
+  const totalArrieresDu = arrieresAjoutes.reduce(
     (sum, a) => sum + a.arrieres,
     0,
   );
-  const totalArrieresNet = arrieresData.reduce(
+  const totalArrieresNet = arrieresAjoutes.reduce(
     (sum, a) => sum + getArriereNet(a),
     0,
   );
@@ -1179,6 +1323,62 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
     });
   };
 
+  // ============================================================
+  // ARRIÉRÉS AJOUTÉS MANUELLEMENT (sélecteur multiple)
+  // Seules les lignes COCHÉES sont ajoutées, anti-doublon par
+  // identifiant unique, strictement dans le périmètre du bien et du
+  // propriétaire du bulletin. Aucune écriture comptable : seules les
+  // lignes de COMPOSITION du bulletin changent (`arrieresAjoutes` de
+  // `detailsBulletin`). Le retrait ne supprime AUCUN paiement.
+  // ============================================================
+  const appliquerArrieresAjoutees = (lignes: ArriereAjoutee[]) => {
+    if (onSaveBulletinDetails) {
+      setArrieresAjoutesLocales(null);
+      onSaveBulletinDetails(owner.id, bulletinPeriod, {
+        arrieresAjoutes: lignes,
+      });
+    } else {
+      // Repli local : aucun callback de persistance disponible.
+      setArrieresAjoutesLocales(lignes);
+    }
+  };
+
+  const basculerArriereCochee = (id: string) => {
+    setArrieresCochees((courantes) =>
+      courantes.includes(id)
+        ? courantes.filter((x) => x !== id)
+        : [...courantes, id],
+    );
+  };
+
+  const handleAjouterArrieres = () => {
+    const selection = arrieresCandidats.filter(
+      (c) =>
+        arrieresCochees.includes(c.id) && !arrieresAjoutesIds.has(c.id),
+    );
+    appliquerArrieresAjoutees(
+      ajouterArrieresManuelles({
+        existantes: arrieresAjoutes,
+        selection,
+        scope: scopeBulletin,
+        proprietaireId: owner.id,
+      }),
+    );
+    setArrieresCochees([]);
+    setShowArrieresPicker(false);
+  };
+
+  const handleRetirerArriere = (id: string) => {
+    appliquerArrieresAjoutees(retirerArriereManuelle(arrieresAjoutes, id));
+  };
+
+  const immeubleCourant = ownerBuildings.find((b) => b.id === selectedBuildingId);
+  const libelleBienCourant = immeubleCourant
+    ? `${immeubleCourant.nom}${immeubleCourant.ref ? ` (${immeubleCourant.ref})` : ""}`
+    : ownerBuildings.length > 0
+      ? "Tous les immeubles du propriétaire"
+      : "Tous les biens du propriétaire";
+
   const handleSave = () => {
     if (!onSaveBulletin) return;
 
@@ -1211,9 +1411,11 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
       statut: "Validé",
       dateValidation: new Date().toISOString().split("T")[0],
       // Conservation impérative des données manuelles déjà enregistrées
-      // (encaissementsManuels / arrieresPersonnalises) : on part de la
-      // fusion de tous les bulletins du propriétaire / de la période.
-      detailsBulletin: { ...detailsBulletin },
+      // (encaissementsManuels / arrieresPersonnalises / arrieresAjoutes)
+      // : on part de la fusion de tous les bulletins du propriétaire /
+      // de la période, puis on écrit la composition courante des
+      // arriérés ajoutés manuellement (jamais d'ajout automatique).
+      detailsBulletin: { ...detailsBulletin, arrieresAjoutes },
       // Le créateur d'origine n'est pas réécrit lors d'une mise à jour.
       createdById: bulletinExistant?.createdById ?? currentUser?.id,
       createdByNom: bulletinExistant?.createdByNom ?? gerantNom,
@@ -1383,25 +1585,25 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
             </div>
           )}
           {(ownerBuildings.length > 0 || ownerProperties.length > 0) && (
-            <table className="w-full text-[11px] border-collapse mb-3">
+            <table className="w-full text-[11px] border-collapse mb-3 print:table-fixed">
               <thead>
                 <tr className="bg-neutral-200">
-                  <th className="p-2 border border-neutral-700 text-left font-bold w-[70px]">
+                  <th className="p-2 border border-neutral-700 text-left font-bold w-[70px] print:w-[8%]">
                     Ref_Im.
                   </th>
-                  <th className="p-2 border border-neutral-700 text-left font-bold">
+                  <th className="p-2 border border-neutral-700 text-left font-bold print:w-[20%]">
                     Nom_Immeuble
                   </th>
-                  <th className="p-2 border border-neutral-700 text-left font-bold w-[90px]">
+                  <th className="p-2 border border-neutral-700 text-left font-bold w-[90px] print:w-[10%]">
                     Type
                   </th>
-                  <th className="p-2 border border-neutral-700 text-left font-bold">
+                  <th className="p-2 border border-neutral-700 text-left font-bold bulletin-col-obs print:w-[27%]">
                     Adresse
                   </th>
-                  <th className="p-2 border border-neutral-700 text-left font-bold w-[160px]">
+                  <th className="p-2 border border-neutral-700 text-left font-bold w-[160px] print:w-[25%]">
                     Propriétaire
                   </th>
-                  <th className="p-2 border border-neutral-700 text-center font-bold w-[70px]">
+                  <th className="p-2 border border-neutral-700 text-center font-bold w-[70px] bulletin-col-montant print:w-[10%]">
                     Taux Com
                   </th>
                 </tr>
@@ -1420,13 +1622,13 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                       <td className="p-2 border border-neutral-700">
                         {b.type || "Immeuble"}
                       </td>
-                      <td className="p-2 border border-neutral-700">
+                      <td className="p-2 border border-neutral-700 bulletin-col-obs">
                         {b.adresse || b.quartier || "—"}
                       </td>
                       <td className="p-2 border border-neutral-700 uppercase">
                         {owner.prenom} {owner.nom}
                       </td>
-                      <td className="p-2 border border-neutral-700 text-center font-mono">
+                      <td className="p-2 border border-neutral-700 text-center font-mono bulletin-col-montant">
                         {tauxCommission}%
                       </td>
                     </tr>
@@ -1444,13 +1646,13 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                       <td className="p-2 border border-neutral-700">
                         {p.type || "Bien"}
                       </td>
-                      <td className="p-2 border border-neutral-700">
+                      <td className="p-2 border border-neutral-700 bulletin-col-obs">
                         {p.adresse || p.quartier || "—"}
                       </td>
                       <td className="p-2 border border-neutral-700 uppercase">
                         {owner.prenom} {owner.nom}
                       </td>
-                      <td className="p-2 border border-neutral-700 text-center font-mono">
+                      <td className="p-2 border border-neutral-700 text-center font-mono bulletin-col-montant">
                         {tauxCommission}%
                       </td>
                     </tr>
@@ -1460,38 +1662,51 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
           )}
 
           {/* TABLEAU 2 : LOCATAIRES */}
-          {/* Largeurs d'impression (Problème 3) : le tableau est en
-              `print:table-fixed` + `w-full` — des largeurs en % qui
-              totalisent 100 % garantissent que le tableau remplit
-              EXACTEMENT la largeur imprimable A4, sans débordement
-              horizontal ni colonne écrasée, quelle que soit la
-              largeur du papier :
-                - écran / harnais (794 px)  → « Bien Loué » ≈ 99 px ;
-                - PDF réel A4 (741 px après les marges de 7 mm de
-                  `@page`)                   → « Bien Loué » ≈ 93 px ;
-              soit les 90-100 px visés dans les deux cas. Le nom
-              long garde son retour à la ligne (cellule
+          {/* Largeurs d'impression (A4 — marges @page 12 mm) : le
+              tableau est en `print:table-fixed` + `w-full` — des
+              largeurs en % qui totalisent 100 % garantissent que le
+              tableau remplit EXACTEMENT la largeur imprimable de
+              186 mm (210 − 2×12), sans débordement horizontal ni
+              colonne écrasée, quelle que soit la largeur du papier.
+              Colonne « N° » (numérotation des locataires) :
+              4,5 % très étroite, prise sur les colonnes existantes
+              (Locataire 28 → 25, Ref conservée à 9 % pour que
+              « LOC-0043 » reste sur une ligne, Bien Loué 12,5 → 12,
+              Loyer 12 → 11,5, Net 12 → 11,5, Observations 26,5 % —
+              26 % faisait passer l'observation longue à une ligne
+              de plus) — le total reste 100 % :
+                4,5 + 25 + 9 + 12 + 11,5 + 11,5 + 26,5 = 100 %.
+              Bornes mesurées à 794 px en print : N° ≈ 36 px,
+              Locataire ≈ 199, Ref ≈ 71, Bien Loué ≈ 95,
+              Loyer / Net ≈ 91, Observations ≈ 210 — toutes dans
+              les plages de test, sans rognage. Le nom long garde
+              son retour à la ligne (cellule
               `whitespace-normal [overflow-wrap:anywhere]`).
-              L'apparence écran (largeurs en px) est inchangée. */}
+              L'apparence écran (largeurs en px) est inchangée.
+              Colonnes grisées : Ref / Observations (texte) et
+              Loyer / Net (montants FCFA). */}
           <table className="w-full text-[11px] border-collapse mb-3 print:table-fixed">
             <thead>
               <tr className="bg-neutral-200">
-                <th className="p-2 border border-neutral-700 text-left font-bold w-[180px] print:w-[30%]">
+                <th className="p-2 border border-neutral-700 text-center font-bold w-[34px] print:w-[4.5%]">
+                  N°
+                </th>
+                <th className="p-2 border border-neutral-700 text-left font-bold w-[160px] print:w-[25%]">
                   Locataire
                 </th>
-                <th className="p-2 border border-neutral-700 text-left font-bold w-[70px] print:w-[9%]">
+                <th className="p-2 border border-neutral-700 text-left font-bold w-[64px] bulletin-col-obs print:w-[9%]">
                   Ref
                 </th>
-                <th className="p-2 border border-neutral-700 text-left font-bold print:w-[12.5%]">
+                <th className="p-2 border border-neutral-700 text-left font-bold print:w-[12%]">
                   Bien Loué
                 </th>
-                <th className="p-2 border border-neutral-700 text-right font-bold w-[90px] print:w-[11%]">
+                <th className="p-2 border border-neutral-700 text-right font-bold w-[90px] bulletin-col-montant print:w-[11.5%]">
                   Loyer
                 </th>
-                <th className="p-2 border border-neutral-700 text-right font-bold w-[90px] print:w-[11%]">
+                <th className="p-2 border border-neutral-700 text-right font-bold w-[90px] bulletin-col-montant print:w-[11.5%]">
                   Net
                 </th>
-                <th className="p-2 border border-neutral-700 text-left font-bold w-[140px] print:w-[26.5%]">
+                <th className="p-2 border border-neutral-700 text-left font-bold w-[130px] bulletin-col-obs print:w-[26.5%]">
                   Observations
                 </th>
               </tr>
@@ -1500,7 +1715,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
               {loyersData.length === 0 ? (
                 <tr>
                   <td
-                    colSpan={6}
+                    colSpan={7}
                     className="p-4 text-center text-neutral-500 italic text-[11px]"
                   >
                     Aucun locataire pour cette période
@@ -1512,16 +1727,23 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                     key={l.unitId}
                     className={idx % 2 === 0 ? "bg-white" : "bg-neutral-50"}
                   >
+                    {/* NUMÉROTATION : n° global du locataire,
+                        recalculé à chaque composition (retrait
+                        compris). Jamais de numéro sur les lignes
+                        de totaux. */}
+                    <td className="p-2 border border-neutral-700 text-center font-mono font-bold text-neutral-700">
+                      {numerosLocataires[idx]}
+                    </td>
                     <td className="p-2 border border-neutral-700 font-bold text-neutral-900 uppercase whitespace-normal break-words">
                       {l.locataire}
                     </td>
-                    <td className="p-2 border border-neutral-700 font-mono whitespace-normal break-all">
+                    <td className="p-2 border border-neutral-700 font-mono whitespace-normal break-all bulletin-col-obs">
                       {l.locataireRef}
                     </td>
                     <td className="p-2 border border-neutral-700 whitespace-normal [overflow-wrap:anywhere]">
                       {l.unitNom}
                     </td>
-                    <td className="p-2 border border-neutral-700 text-right font-mono">
+                    <td className="p-2 border border-neutral-700 text-right font-mono bulletin-col-montant">
                       <div className="print:hidden flex items-center justify-end gap-1">
                         <input
                           type="number"
@@ -1571,7 +1793,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                         {formatNumber(getBulletinMontant(l, "loyer"))}
                       </span>
                     </td>
-                    <td className="p-2 border border-neutral-700 text-right font-mono font-bold">
+                    <td className="p-2 border border-neutral-700 text-right font-mono font-bold bulletin-col-montant">
                       <div className="print:hidden flex items-center justify-end gap-1">
                         <input
                           type="number"
@@ -1621,7 +1843,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                         {formatNumber(getBulletinMontant(l, "net"))}
                       </span>
                     </td>
-                    <td className="p-2 border border-neutral-700 italic text-[10px]">
+                    <td className="p-2 border border-neutral-700 italic text-[10px] bulletin-col-obs">
                       <div className="print:hidden">
                         <textarea
                           rows={2}
@@ -1647,7 +1869,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
             </tbody>
             <tfoot>
               <tr className="bg-neutral-100 font-bold">
-                <td colSpan={3} className="p-2 border border-neutral-700"></td>
+                <td colSpan={4} className="p-2 border border-neutral-700"></td>
                 <td className="p-2 border border-neutral-700 text-right font-mono">
                   {formatNumber(totalLoyer)}
                 </td>
@@ -1659,47 +1881,65 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
             </tfoot>
           </table>
 
-          {/* TABLEAU 3 : ARRIÉRÉS */}
-          {arrieresData.length > 0 && (
-            <table className="w-full text-[11px] border-collapse mb-3">
+          {/* TABLEAU 3 : ARRIÉRÉS — UNIQUEMENT les lignes ajoutées
+              MANUELLEMENT via le sélecteur. Aucun locataire en
+              arriéré n'est ajouté automatiquement : la liste des
+              candidats (`arrieresCandidats`) n'est jamais rendue ici.
+              Largeurs d'impression : `print:table-fixed` + % totalisant
+              100 % (4,5 + 24 + 9 + 13 + 13 + 13 + 23,5 — colonne
+              « N° » de numérotation comme au tableau 2), la colonne
+              de retrait étant `print:hidden` (elle ne prend aucune
+              place sur le papier). */}
+          {arrieresAjoutes.length > 0 && (
+            <table className="w-full text-[11px] border-collapse mb-3 print:table-fixed">
               <thead>
                 <tr className="bg-neutral-200">
-                  <th className="p-2 border border-neutral-700 text-left font-bold w-[180px]">
+                  <th className="p-2 border border-neutral-700 text-center font-bold w-[34px] print:w-[4.5%]">
+                    N°
+                  </th>
+                  <th className="p-2 border border-neutral-700 text-left font-bold print:w-[24%]">
                     Locataire
                   </th>
-                  <th className="p-2 border border-neutral-700 text-left font-bold w-[70px]">
+                  <th className="p-2 border border-neutral-700 text-left font-bold bulletin-col-obs print:w-[9%]">
                     Ref
                   </th>
-                  <th className="p-2 border border-neutral-700 text-right font-bold w-[110px]">
+                  <th className="p-2 border border-neutral-700 text-right font-bold bulletin-col-montant print:w-[13%]">
                     Règlement
                   </th>
-                  <th className="p-2 border border-neutral-700 text-right font-bold w-[90px]">
+                  <th className="p-2 border border-neutral-700 text-right font-bold bulletin-col-montant print:w-[13%]">
                     Arriérés
                   </th>
-                  <th className="p-2 border border-neutral-700 text-right font-bold w-[90px]">
+                  <th className="p-2 border border-neutral-700 text-right font-bold bulletin-col-montant print:w-[13%]">
                     Net
                   </th>
-                  <th className="p-2 border border-neutral-700 text-left font-bold">
+                  <th className="p-2 border border-neutral-700 text-left font-bold bulletin-col-obs print:w-[23.5%]">
                     Observations
                   </th>
+                  <th className="p-2 border border-neutral-700 text-center font-bold print:hidden"></th>
                 </tr>
               </thead>
               <tbody>
-                {arrieresData.map((a) => (
-                  <tr key={a.id}>
+                {arrieresAjoutes.map((a, idx) => (
+                  <tr key={a.id} data-testid="arriere-ligne-bulletin">
+                    {/* NUMÉROTATION : même n° global que dans le
+                        tableau des loyers si ce locataire y figure
+                        (jamais compté deux fois). */}
+                    <td className="p-2 border border-neutral-700 text-center font-mono font-bold text-neutral-700">
+                      {numerosLocataires[loyersData.length + idx]}
+                    </td>
                     <td className="p-2 border border-neutral-700 font-bold uppercase">
                       {a.locataire}
                     </td>
-                    <td className="p-2 border border-neutral-700 font-mono">
+                    <td className="p-2 border border-neutral-700 font-mono bulletin-col-obs">
                       {a.ref}
                     </td>
-                    <td className="p-2 border border-neutral-700 text-right font-mono">
+                    <td className="p-2 border border-neutral-700 text-right font-mono bulletin-col-montant">
                       {formatNumber(a.reglement)}
                     </td>
-                    <td className="p-2 border border-neutral-700 text-right font-mono">
+                    <td className="p-2 border border-neutral-700 text-right font-mono bulletin-col-montant">
                       {formatNumber(a.arrieres)}
                     </td>
-                    <td className="p-2 border border-neutral-700 text-right font-mono font-bold">
+                    <td className="p-2 border border-neutral-700 text-right font-mono font-bold bulletin-col-montant">
                       <div className="print:hidden flex items-center justify-end gap-1">
                         <input
                           type="number"
@@ -1745,7 +1985,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                         {formatNumber(getArriereNet(a))}
                       </span>
                     </td>
-                    <td className="p-2 border border-neutral-700 italic text-[10px]">
+                    <td className="p-2 border border-neutral-700 italic text-[10px] bulletin-col-obs">
                       <div className="print:hidden">
                         <textarea
                           rows={2}
@@ -1769,37 +2009,54 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                         {getArriereObservation(a)}
                       </div>
                     </td>
+                    {/* Retrait avant validation : compose le bulletin
+                        uniquement, aucun paiement supprimé en base. */}
+                    <td className="p-2 border border-neutral-700 text-center print:hidden">
+                      <button
+                        type="button"
+                        onClick={() => handleRetirerArriere(a.id)}
+                        aria-label={`Retirer ${a.locataire} du bulletin`}
+                        data-testid="arriere-retirer"
+                        className="text-rose-600 hover:text-rose-800"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    </td>
                   </tr>
                 ))}
                 <tr className="bg-neutral-100 font-bold">
                   <td
-                    colSpan={2}
+                    colSpan={3}
                     className="p-2 border border-neutral-700"
                   ></td>
-                  <td className="p-2 border border-neutral-700 text-right font-mono">
+                  <td className="p-2 border border-neutral-700 text-right font-mono bulletin-col-montant">
                     {formatNumber(totalArrieres)}
                   </td>
-                  <td className="p-2 border border-neutral-700 text-right font-mono">
+                  <td className="p-2 border border-neutral-700 text-right font-mono bulletin-col-montant">
                     {formatNumber(totalArrieresDu)}
                   </td>
-                  <td className="p-2 border border-neutral-700 text-right font-mono">
+                  <td className="p-2 border border-neutral-700 text-right font-mono bulletin-col-montant">
                     {formatNumber(totalArrieresNet)}
                   </td>
-                  <td className="p-2 border border-neutral-700"></td>
+                  <td className="p-2 border border-neutral-700 bulletin-col-obs"></td>
+                  <td className="p-2 border border-neutral-700 print:hidden"></td>
                 </tr>
               </tbody>
             </table>
           )}
 
           {/* DÉCAISSEMENT / ENCAISSEMENT côte à côte */}
+          {/* Largeurs d'impression : 65 % / 35 % = 100 % sur les deux
+              colonnes visibles (la colonne de suppression est
+              `print:hidden`), pour un remplissage exact de 186 mm. */}
           <div className="grid grid-cols-2 gap-2 mb-3">
-            <table className="w-full text-[11px] border-collapse">
+            <table className="w-full text-[11px] border-collapse print:table-fixed">
               <thead>
                 <tr className="bg-neutral-200">
-                  <th className="p-2 border border-neutral-700 text-left font-bold">
+                  <th className="p-2 border border-neutral-700 text-left font-bold print:w-[65%]">
                     Décaissement
                   </th>
-                  <th className="p-2 border border-neutral-700 text-right font-bold w-[110px]">
+                  <th className="p-2 border border-neutral-700 text-right font-bold w-[110px] bulletin-col-montant print:w-[35%]">
                     Montant
                   </th>
                   <th className="p-2 border border-neutral-700 text-center font-bold w-[30px] print:hidden"></th>
@@ -1821,7 +2078,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                       <td className="p-2 border border-neutral-700 text-[10px]">
                         {d.libelle}
                       </td>
-                      <td className="p-2 border border-neutral-700 text-right font-mono text-[10px]">
+                      <td className="p-2 border border-neutral-700 text-right font-mono text-[10px] bulletin-col-montant">
                         {formatNumber(d.montant)}
                       </td>
                       <td className="p-2 border border-neutral-700 text-center print:hidden">
@@ -1841,7 +2098,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                   <td className="p-2 border border-neutral-700 text-right text-[11px]">
                     Total
                   </td>
-                  <td className="p-2 border border-neutral-700 text-right font-mono text-[11px]">
+                  <td className="p-2 border border-neutral-700 text-right font-mono text-[11px] bulletin-col-montant">
                     {formatNumber(totalDecaissement)}
                   </td>
                   <td className="p-2 border border-neutral-700 print:hidden"></td>
@@ -1849,13 +2106,13 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
               </tfoot>
             </table>
 
-            <table className="w-full text-[11px] border-collapse">
+            <table className="w-full text-[11px] border-collapse print:table-fixed">
               <thead>
                 <tr className="bg-neutral-200">
-                  <th className="p-2 border border-neutral-700 text-left font-bold">
+                  <th className="p-2 border border-neutral-700 text-left font-bold print:w-[65%]">
                     Encaissement
                   </th>
-                  <th className="p-2 border border-neutral-700 text-right font-bold w-[110px]">
+                  <th className="p-2 border border-neutral-700 text-right font-bold w-[110px] bulletin-col-montant print:w-[35%]">
                     Montant_pro
                   </th>
                   <th className="p-2 border border-neutral-700 text-center font-bold w-[30px] print:hidden"></th>
@@ -1877,7 +2134,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                       <td className="p-2 border border-neutral-700 text-[10px]">
                         {e.libelle}
                       </td>
-                      <td className="p-2 border border-neutral-700 text-right font-mono text-[10px]">
+                      <td className="p-2 border border-neutral-700 text-right font-mono text-[10px] bulletin-col-montant">
                         {formatNumber(e.montant)}
                       </td>
                       <td className="p-2 border border-neutral-700 text-center print:hidden">
@@ -1900,7 +2157,7 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                   <td className="p-2 border border-neutral-700 text-right text-[11px]">
                     Total :
                   </td>
-                  <td className="p-2 border border-neutral-700 text-right font-mono text-[11px]">
+                  <td className="p-2 border border-neutral-700 text-right font-mono text-[11px] bulletin-col-montant">
                     {formatNumber(totalEncaissement)}
                   </td>
                   <td className="p-2 border border-neutral-700 print:hidden"></td>
@@ -1934,6 +2191,33 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
               >
                 <Plus className="w-3.5 h-3.5" /> Ajouter un Encaissement
               </button>
+              {/* NOUVEAU : ajout MANUEL des locataires en arriéré.
+                  Aucun locataire n'est ajouté automatiquement : la
+                  fenêtre ne liste que les arriérés du bien sélectionné
+                  et rien n'entre dans le bulletin sans validation. */}
+              <button
+                type="button"
+                onClick={() => {
+                  setArrieresCochees([]);
+                  setShowArrieresPicker(true);
+                }}
+                data-testid="open-arrieres-picker"
+                className="mt-1 ml-2 px-3 py-1.5 rounded bg-amber-600 hover:bg-amber-700 text-white text-[11px] font-bold flex items-center gap-1"
+              >
+                <Plus className="w-3.5 h-3.5" /> Ajouter des locataires en
+                arriéré
+              </button>
+              <p
+                data-testid="arrieres-hint"
+                className="mt-2 text-[10px] leading-relaxed text-slate-400"
+              >
+                {arrieresCandidats.length === 0
+                  ? "Aucun locataire en arriéré disponible pour ce bien."
+                  : `${arrieresCandidats.length} locataire(s) en arriéré disponible(s) pour ce bien — aucun ajout automatique.`}
+                {arrieresAjoutes.length > 0
+                  ? ` ${arrieresAjoutes.length} ligne(s) d'arriéré actuellement ajoutée(s) au bulletin.`
+                  : ""}
+              </p>
             </div>
           </div>
 
@@ -2167,6 +2451,19 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
             </div>
           </div>
         )}
+
+        {/* SÉLECTEUR D'ARRIÉRÉS MANUELS (écran uniquement, jamais
+            imprimé) — aucun ajout automatique, sélection multiple. */}
+        <OwnerBulletinArrieresPicker
+          open={showArrieresPicker}
+          immeubleLabel={libelleBienCourant}
+          candidats={arrieresCandidats}
+          ajoutes={arrieresAjoutesIds}
+          selection={new Set(arrieresCochees)}
+          onToggle={basculerArriereCochee}
+          onAdd={handleAjouterArrieres}
+          onClose={() => setShowArrieresPicker(false)}
+        />
       </div>
     </div>
   );

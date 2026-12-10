@@ -3,7 +3,7 @@
  * GÉNÉRATEUR DU HARNAIS D'IMPRESSION
  * ------------------------------------------------------------
  * Rend les composants RÉELS (OwnerBulletinModal, DailyCashReportModal)
- * avec react-dom/server et écrit deux pages HTML statiques contenant
+ * avec react-dom/server et écrit les pages HTML statiques contenant
  * le CSS réellement construit par Vite (dist/assets/index-*.css) ainsi
  * que la coque exacte de App.tsx (aside / div.flex-1…md:pl-64 / main).
  *
@@ -12,8 +12,16 @@
  *
  *   npx tsx tests/print/render-harness.tsx
  *
- * Fichiers produits : tests/print/generated/{bulletin,daily-cash,
- * daily-cash-long,daily-cash-1page}.html
+ * Fichiers produits :
+ *   - tests/print/generated/bulletin.html         (rendu STATIQUE)
+ *   - tests/print/generated/bulletin-live.html    (page INTERACTIVE :
+ *     même coque + point de montage, chargée avec le bundle
+ *     `bulletin-client.js` compilé depuis `client-entry.tsx` — elle
+ *     permet de cliquer sur le sélecteur d'arriérés)
+ *   - tests/print/generated/daily-cash{,-long,-1page}.html
+ *
+ * Les données de test sont partagées avec le bundle interactif via
+ * `tests/print/harness-data.ts`.
  * ============================================================
  */
 import fs from "node:fs";
@@ -23,20 +31,25 @@ import { createElement as h, type ReactNode } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { DailyCashReportModal } from "../../src/components/DailyCashReportModal";
 import { OwnerBulletinModal } from "../../src/components/OwnerBulletinModal";
-import type {
-  AgencySettings,
-  Building,
-  CashMovement,
-  Invoice,
-  MaintenanceTicket,
-  Owner,
-  OwnerDeduction,
-  Payment,
-  Property,
-  Tenant,
-  Unit,
-  UserAccount,
-} from "../../src/types";
+import type { CashMovement, Invoice, Payment } from "../../src/types";
+import {
+  arrieresPayments,
+  cautionPayment,
+  cashMovementsFor,
+  currentUser,
+  deductions,
+  invoiceB2,
+  maintenanceB2,
+  owner,
+  buildings,
+  localToday,
+  period,
+  properties,
+  settings,
+  tenants,
+  units,
+  payments,
+} from "./harness-data";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const rootDir = path.resolve(here, "..", "..");
@@ -61,7 +74,13 @@ function builtCss(): string {
   return fs.readFileSync(path.join(assetsDir, file), "utf8");
 }
 
-function pageHtml(body: string): string {
+function pageHtml(
+  body: string,
+  options: { mountPoint?: string; scripts?: string[] } = {},
+): string {
+  const scripts = (options.scripts || [])
+    .map((src) => `<script src="${src}"></script>`)
+    .join("\n");
   return `<!doctype html>
 <html lang="fr">
 <head>
@@ -72,6 +91,7 @@ function pageHtml(body: string): string {
 </head>
 <body>
 <div id="root">${body}</div>
+${scripts}
 </body>
 </html>`;
 }
@@ -81,14 +101,22 @@ function pageHtml(body: string): string {
  *   div.min-h-screen.flex > aside + div.flex-1…md:pl-64 > header + main
  * `modalInsideView` = modal montée dans la vue (cas caisse),
  * sinon la modal est un frère de la colonne principale (cas bulletin).
+ * `mountPoint` = emplacement vide dans lequel le bundle interactif
+ * (`client-entry.tsx`) monte le composant réel côté client.
  */
 function appShell(options: {
   viewContent?: string;
-  modal: ReactNode;
+  modal?: ReactNode;
   modalInsideView?: boolean;
+  /** `undefined` = pas de montage interactif ; string (même vide) = oui. */
+  mountPoint?: string;
 }): string {
+  const modalMarkup =
+    options.mountPoint !== undefined
+      ? `<div data-h="mount">${options.mountPoint}</div>`
+      : (options.modal ?? "");
   const view = options.modalInsideView
-    ? `<div data-h="view" class="space-y-6">${options.viewContent ?? ""}${options.modal}</div>`
+    ? `<div data-h="view" class="space-y-6">${options.viewContent ?? ""}${modalMarkup}</div>`
     : `<div data-h="view" class="space-y-6">${options.viewContent ?? ""}</div>`;
   return `<div data-h="app" class="min-h-screen bg-[#0A111D] text-[#F0EDE8] flex font-sans antialiased selection:bg-[#C9A96E]/30 selection:text-[#E8D5B0]">
   <aside data-h="sidebar" class="w-64 shrink-0 bg-[#0F1B2D] p-4 space-y-4">SIDEBAR — navigation de l'application</aside>
@@ -98,316 +126,9 @@ function appShell(options: {
       ${view}
     </main>
   </div>
-${options.modalInsideView ? "" : `  ${options.modal}`}
+${options.modalInsideView ? "" : `  ${modalMarkup}`}
 </div>`;
 }
-
-// ----------------------------------------------------------------
-// Données de test (réalistes, aucune donnée écrite en base)
-// ----------------------------------------------------------------
-function localToday(): string {
-  const d = new Date();
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
-}
-
-/** Période « mois dernier » : même format que celui passé par App.tsx. */
-function previousMonthPeriod(): string {
-  const d = new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1);
-  return d.toLocaleDateString("fr-FR", { month: "long", year: "numeric" });
-}
-
-const owner = {
-  id: "own-1",
-  prenom: "Mamadou",
-  nom: "Diallo",
-  telephone: "+221 77 000 00 00",
-  tauxCommission: 10,
-} as unknown as Owner;
-
-const buildings = [
-  {
-    id: "bld-1",
-    ref: "IMP-0001",
-    proprietaireId: "own-1",
-    nom: "Résidence Ndiaye",
-    adresse: "Rue 12 x 45, Plateau, Dakar",
-    type: "Immeuble",
-    nombreEtages: 3,
-    statut: "Actif",
-    tauxCommission: 10,
-  },
-  {
-    id: "bld-2",
-    ref: "IMP-0002",
-    proprietaireId: "own-1",
-    nom: "Villa Fass",
-    adresse: "Avenue Cheikh Anta Diop, Fass, Dakar",
-    type: "Immeuble",
-    nombreEtages: 2,
-    statut: "Actif",
-    tauxCommission: 10,
-  },
-] as unknown as Building[];
-
-const units = [
-  {
-    id: "unit-1",
-    buildingId: "bld-1",
-    proprietaireId: "own-1",
-    nom: "Appartement 1",
-    type: "Appartement",
-    etage: "RDC",
-    loyerBase: 150000,
-    charges: 10000,
-    statut: "Occupé",
-    locataireActuelId: "tnt-1",
-  },
-  {
-    id: "unit-2",
-    buildingId: "bld-1",
-    proprietaireId: "own-1",
-    nom: "Appartement 2",
-    type: "Appartement",
-    etage: "1er",
-    loyerBase: 125000,
-    charges: 8000,
-    statut: "Occupé",
-    locataireActuelId: "tnt-2",
-  },
-  {
-    id: "unit-3",
-    buildingId: "bld-2",
-    proprietaireId: "own-1",
-    nom: "Studio A",
-    type: "Studio",
-    etage: "RDC",
-    loyerBase: 90000,
-    charges: 5000,
-    statut: "Occupé",
-    locataireActuelId: "tnt-3",
-  },
-  {
-    id: "unit-4",
-    buildingId: "bld-2",
-    proprietaireId: "own-1",
-    nom: "Studio B",
-    type: "Studio",
-    etage: "1er",
-    loyerBase: 85000,
-    charges: 5000,
-    statut: "Occupé",
-    locataireActuelId: "tnt-4",
-  },
-] as unknown as Unit[];
-
-const period = previousMonthPeriod();
-const periodValue = (() => {
-  const d = new Date(new Date().getFullYear(), new Date().getMonth() - 1, 1);
-  const p = (n: number) => String(n).padStart(2, "0");
-  return `${d.getFullYear()}-${p(d.getMonth() + 1)}`;
-})();
-
-const tenants = [
-  {
-    id: "tnt-1",
-    ref: "LOC-0042",
-    prenom: "Aïssatou",
-    nom: "Ndiaye",
-    bienId: "unit-1",
-    bienNom: "Appartement 1",
-    proprietaireId: "own-1",
-    dateEntree: "2023-04-01",
-    loyerMensuel: 150000,
-    statut: "Actif",
-  },
-  {
-    id: "tnt-2",
-    ref: "LOC-0043",
-    prenom: "Ibrahima",
-    nom: "Sarr",
-    bienId: "unit-2",
-    bienNom: "Appartement 2",
-    proprietaireId: "own-1",
-    dateEntree: "2024-01-15",
-    loyerMensuel: 125000,
-    statut: "Actif",
-  },
-  {
-    id: "tnt-3",
-    ref: "LOC-0044",
-    prenom: "Fatou",
-    nom: "Diop",
-    bienId: "unit-3",
-    bienNom: "Studio A",
-    proprietaireId: "own-1",
-    dateEntree: "2024-06-01",
-    loyerMensuel: 90000,
-    statut: "Actif",
-  },
-  {
-    id: "tnt-4",
-    ref: "LOC-0045",
-    prenom: "Ousmane",
-    nom: "Fall",
-    bienId: "unit-4",
-    bienNom: "Studio B",
-    proprietaireId: "own-1",
-    dateEntree: "2025-02-01",
-    loyerMensuel: 85000,
-    statut: "Actif",
-  },
-] as unknown as Tenant[];
-
-const payments = ["tnt-1", "tnt-2", "tnt-3", "tnt-4"].map((id, i) => ({
-  id: `pay-${i + 1}`,
-  ref: `PAY-${1000 + i}`,
-  quittanceNumero: `QUI-${2000 + i}`,
-  locataireId: id,
-  locataireNom: `${tenants[i].prenom} ${tenants[i].nom}`,
-  bienId: units[i].id,
-  bienNom: units[i].nom,
-  proprietaireId: "own-1",
-  periode: period,
-  statut: "Payé",
-  montantPaye: [150000, 125000, 90000, 85000][i],
-  montantTotal: [150000, 125000, 90000, 85000][i],
-  montantRestant: 0,
-  loyerBase: [150000, 125000, 90000, 85000][i],
-  charges: 0,
-  tva: 0,
-  penalites: 0,
-  modePaiement: "Espèces",
-  moyenPaiementCode: "ESPECES",
-  datePaiement: `${periodValue}-05`,
-  observation: "",
-})) as unknown as Payment[];
-
-/**
- * Versement de CAUTION (même période) : exerce la rubrique
- * « Encaissements » du bulletin — une ligne réelle au lieu de
- * l'état vide « Aucun encaissement ».
- */
-const cautionPayment = {
-  id: "pay-5",
-  ref: "PAY-1004",
-  quittanceNumero: "QUI-2004",
-  locataireId: "tnt-1",
-  locataireNom: "Aïssatou Ndiaye",
-  bienId: "unit-1",
-  bienNom: "Appartement 1",
-  proprietaireId: "own-1",
-  periode: period,
-  statut: "Payé",
-  montantPaye: 50000,
-  montantTotal: 50000,
-  montantRestant: 0,
-  modePaiement: "Espèces",
-  moyenPaiementCode: "ESPECES",
-  datePaiement: `${periodValue}-05`,
-  observation: "Caution versée à l'entrée",
-} as unknown as Payment;
-
-/** Décaissement imputable au propriétaire (pas de bienId dans ce modèle). */
-const deductions = [
-  {
-    id: "ded-1",
-    proprietaireId: "own-1",
-    periode: period,
-    typeDeduction: "AUTRE",
-    libelle: "Assurance habitation Résidence Ndiaye",
-    montant: 25000,
-    dateDeduction: `${periodValue}-03`,
-  },
-] as unknown as OwnerDeduction[];
-
-/** Facture « Travaux » rattachée au bien du bâtiment bld-2. */
-const invoiceB2 = {
-  id: "inv-b2",
-  ref: "FAC-2026-0142",
-  numero: "FAC-2026-0142",
-  type: "Travaux",
-  proprietaireId: "own-1",
-  proprietaireNom: "Mamadou Diallo",
-  bienId: "prp-2",
-  bienNom: "Villa Fass",
-  natureTravaux: "toiture",
-  total: 145000,
-  montantTotal: 145000,
-  statut: "Émise",
-  periode: period,
-  dateFacture: `${periodValue}-12`,
-  createdAt: `${periodValue}-12T10:15:00.000Z`,
-} as unknown as Invoice;
-
-/** Intervention de maintenance rattachée au bien du bâtiment bld-2. */
-const maintenanceB2 = {
-  id: "mnt-b2",
-  ref: "INT-0091",
-  bienId: "prp-2",
-  bienNom: "Villa Fass",
-  proprietaireId: "own-1",
-  proprietaireNom: "Mamadou Diallo",
-  titre: "Réfection de la toiture — Studio B",
-  description: "Remplacement de la tôle endommagée après les pluies.",
-  priorite: "Haute",
-  statut: "Traité et Réglé",
-  imputableA: "Propriétaire",
-  coutReel: 87500,
-  dateReglement: `${periodValue}-18`,
-} as unknown as MaintenanceTicket;
-
-const properties = [
-  {
-    id: "prp-1",
-    ref: "BIEN-0001",
-    nom: "Résidence Ndiaye",
-    type: "Immeuble",
-    adresse: "Rue 12 x 45, Plateau, Dakar",
-    quartier: "Plateau",
-    ville: "Dakar",
-    proprietaireId: "own-1",
-    loyerBase: 275000,
-    charges: 18000,
-    statut: "Occupé",
-    buildingId: "bld-1",
-  },
-  {
-    id: "prp-2",
-    ref: "BIEN-0002",
-    nom: "Villa Fass",
-    type: "Immeuble",
-    adresse: "Avenue Cheikh Anta Diop, Fass, Dakar",
-    quartier: "Fass",
-    ville: "Dakar",
-    proprietaireId: "own-1",
-    loyerBase: 175000,
-    charges: 10000,
-    statut: "Occupé",
-    buildingId: "bld-2",
-  },
-] as unknown as Property[];
-
-const settings = {
-  nomAgence: "FITAL-IMMO",
-  slogan1: "GÉRANCE - LOCATION - VENTE",
-  gerantNom: "Awa Diop",
-  gerantTitre: "Gérant",
-  agencyId: "agc-1",
-} as unknown as AgencySettings;
-
-// Pas d'agencyId : au rendu statique (react-dom/server) les effets React
-// ne s'exécutent pas — avec un agencyId, l'état initial serait « loading »
-// et tous les tableaux du bulletin resteraient vides. Sans agencyId le
-// composant démarre en mode « local » (vrai chemin de l'application) et
-// affiche les props : c'est ce qui permet de vérifier l'impression des
-// lignes locataire / encaissement réelles.
-const currentUser = {
-  id: "usr-1",
-  prenom: "Awa",
-  nom: "Diop",
-  role: "ADMIN",
-} as unknown as UserAccount;
 
 // ----------------------------------------------------------------
 // Rendu des composants réels
@@ -420,7 +141,10 @@ function bulletinMarkup(): string {
       buildings,
       units,
       tenants,
-      payments: [...payments, cautionPayment],
+      // Loyers de la période + CAUTION + ARRIÉRÉS RÉELS : ces
+      // derniers ne doivent JAMAIS apparaître automatiquement dans
+      // le bulletin (scénario A du test).
+      payments: [...payments, ...arrieresPayments, cautionPayment],
       invoices: [invoiceB2],
       maintenance: [maintenanceB2],
       deductions,
@@ -491,24 +215,7 @@ function dailyCashMarkup(
 
   const cashMovements = [
     ...longCashMovements,
-    {
-      id: "cm-1",
-      type: "ENTREE",
-      categorie: "AUTRE",
-      montant: 12500,
-      description: "Vente de matériel de bureau",
-      dateOperation: date,
-      createdAt: `${date}T11:05:00.000Z`,
-    },
-    {
-      id: "cm-2",
-      type: "SORTIE",
-      categorie: "DEPENSE_MENUE",
-      montant: 7500,
-      description: "Achat fournitures",
-      dateOperation: date,
-      createdAt: `${date}T14:20:00.000Z`,
-    },
+    ...cashMovementsFor(date),
   ] as unknown as CashMovement[];
 
   const dayPayments = [
@@ -626,6 +333,20 @@ fs.mkdirSync(generatedDir, { recursive: true });
 const bulletinHtml = pageHtml(appShell({ modal: bulletinMarkup() }));
 fs.writeFileSync(path.join(generatedDir, "bulletin.html"), bulletinHtml, "utf8");
 
+// Page INTERACTIVE : même coque, point de montage vide rempli par le
+// bundle `bulletin-client.js` (compilé depuis `client-entry.tsx` par
+// `tests/print/build-client.mjs`) — c'est elle qui permet de cliquer
+// sur « + Ajouter des locataires en arriéré » dans les tests.
+const bulletinLiveHtml = pageHtml(
+  appShell({ mountPoint: "" }),
+  { scripts: ["./bulletin-client.js"] },
+);
+fs.writeFileSync(
+  path.join(generatedDir, "bulletin-live.html"),
+  bulletinLiveHtml,
+  "utf8",
+);
+
 const today = localToday();
 const dailyHtml = pageHtml(
   appShell({
@@ -659,5 +380,5 @@ const daily1PageHtml = pageHtml(
 fs.writeFileSync(path.join(generatedDir, "daily-cash-1page.html"), daily1PageHtml, "utf8");
 
 console.log(
-  `Harnais d'impression généré dans ${generatedDir} (bulletin.html, daily-cash.html, daily-cash-long.html, daily-cash-1page.html) — date du rapport : ${today}`,
+  `Harnais d'impression généré dans ${generatedDir} (bulletin.html, bulletin-live.html, daily-cash.html, daily-cash-long.html, daily-cash-1page.html) — date du rapport : ${today}`,
 );

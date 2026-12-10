@@ -41,12 +41,17 @@
 }
 
 /* ============================================================
-   IMPRESSION â€” STYLE UNIVERSEL POUR TOUS LES DOCUMENTS
+   IMPRESSION â€" STYLE UNIVERSEL POUR TOUS LES DOCUMENTS
    Compatible : fiches, quittances, contrats, bulletins, PV, etc.
+   ------------------------------------------------------------
+   MARGE A4 UNIFIÉE : 12 mm partout (cette règle, celle du bloc
+   « FIX BULLETIN » et celle du rapport de caisse). La zone
+   imprimable est donc EXACTEMENT 210 − 2×12 = 186 mm, ce que le
+   bulletin utilise en `width: 100%` (aucune double marge).
    ============================================================ */
 @page {
   size: A4 portrait;
-  margin: 7mm;
+  margin: 12mm;
 }
 
 @media print {
@@ -670,21 +675,23 @@ body {
 /* ============================================================ */
 
 @media print {
-  body:has(.bulletin-print-modal) .bulletin-print-modal.fixed.inset-0 {
-    display: block !important;
-    width: 190mm !important;
-    max-width: 190mm !important;
-    margin: 0 auto !important;
-    padding: 0 !important;
-  }
-
+  /* ── LARGEUR DU BULLETIN : EXACTEMENT la zone imprimable ──────
+     Anciennement `190mm` (avec une marge `@page` de 7 mm : 196 mm
+     utiles → débordement / décalage). Les marges `@page` sont
+     maintenant unifiées à 12 mm, donc la zone imprimable vaut
+     210 − 2×12 = 186 mm : le conteneur prend `100 %` de cette zone,
+     centré par `margin: 0 auto`, SANS seconde marge (ni padding).
+     La règle morte `.bulletin-print-modal.fixed.inset-0` (aucun
+     élément ne porte ces 3 classes) a été supprimée. */
   body:has(.bulletin-print-modal) .bulletin-print-container {
     display: block !important;
-    width: 190mm !important;
-    max-width: 190mm !important;
+    width: 100% !important;
+    max-width: 100% !important;
     box-sizing: border-box !important;
     margin: 0 auto !important;
     padding: 0 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
 
   .bulletin-print-container .bulletin-flow-content,
@@ -809,10 +816,10 @@ body {
     content: none !important;
   }
 
-  /* 9. Format A4 */
+  /* 9. Format A4 — marge unifiée 12 mm (zone imprimable 186 mm) */
   @page {
     size: A4 portrait;
-    margin: 6mm;
+    margin: 12mm;
   }
 }
 
@@ -1305,6 +1312,20 @@ body {
   }
 }
 /* ============================================================
+   FONDS GRIS DES COLONNES DU BULLETIN (écran)
+   Même code couleur qu'à l'impression, en version plus claire :
+   `.bulletin-col-montant` = colonnes de montants FCFA,
+   `.bulletin-col-obs` = colonnes de texte / observations.
+   ============================================================ */
+.bulletin-print-container .bulletin-col-montant {
+  background-color: #f4f4f5;
+}
+
+.bulletin-print-container .bulletin-col-obs {
+  background-color: #fafafa;
+}
+
+/* ============================================================
    STYLE PRO - BULLETIN DE VERSEMENT
    ============================================================ */
 @media print {
@@ -1406,9 +1427,40 @@ body {
     font-weight: 900 !important;
   }
 
+  /* Cellules compactes pour tenir dans les 186 mm imprimables :
+     3 px / 4 px au lieu de 5-6 px / 8 px (la largeur des colonnes
+     est fixée en % par `print:table-fixed`, les montants FCFA et
+     les noms longs restent lisibles et reviennent à la ligne). */
+  /* ─── COLONNES GRISES : montants (moyen) / texte (clair) ──────
+     Les fonds des colonnes concernées sont conservés à l'impression :
+     ces règles sont plus spécifiques que `.print-container *`
+     (background transparent !important) et `.print-container td`
+     (background blanc !important), et portent `print-color-adjust:
+     exact` pour que Chromium les imprime réellement. Les en-têtes
+     de tableau restent en #e5e5e5 (distincts des corps de
+     colonnes en #ececec / #f7f7f7). */
+  body:has(.bulletin-print-modal)
+    .bulletin-print-container
+    table
+    td.bulletin-col-montant {
+    background-color: #ececec !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body:has(.bulletin-print-modal)
+    .bulletin-print-container
+    table
+    td.bulletin-col-obs {
+    background-color: #f7f7f7 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  body:has(.bulletin-print-modal) .bulletin-print-container table th,
   body:has(.bulletin-print-modal) .bulletin-print-container table td {
     font-size: 11px !important;
-    padding: 5px 8px !important;
+    padding: 3px 4px !important;
     border-color: #999 !important;
   }
 

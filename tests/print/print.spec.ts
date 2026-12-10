@@ -150,7 +150,9 @@ async function locatairesTableState(page: Page): Promise<LocatairesTableState> {
       .map((tr) => {
         const cs = getComputedStyle(tr);
         const r = tr.getBoundingClientRect();
-        const cell = tr.querySelector("td");
+        const cells = tr.querySelectorAll("td");
+        // 1ʳᵉ colonne = « N° » de numérotation, 2ᵉ = nom du locataire.
+        const cell = cells[1] ?? null;
         let nameCell: LocatairesTableState["rows"][number]["nameCell"] = null;
         if (cell) {
           const cr = cell.getBoundingClientRect();
@@ -676,12 +678,13 @@ test("Anomalie 1 — colonne « Bien Loué » : nom long sans débordement", asy
   await page.goto(`file://${path.join(generatedDir, "bulletin.html")}`);
 
   // Injection d'un nom de bien injoignable (sans espace) dans la
-  // 3ᵉ colonne du tableau des locataires.
+  // 4ᵉ colonne du tableau des locataires (N° / Locataire / Ref /
+  // Bien Loué).
   await page.evaluate((text) => {
     const table = Array.from(document.querySelectorAll("table")).find((t) =>
       (t.querySelector("thead")?.textContent || "").includes("Bien Loué"),
     );
-    const cell = table?.querySelector("tbody tr td:nth-child(3)");
+    const cell = table?.querySelector("tbody tr td:nth-child(4)");
     if (cell) cell.textContent = text;
   }, BIEN_LONG);
 
@@ -700,7 +703,7 @@ test("Anomalie 1 — colonne « Bien Loué » : nom long sans débordement", asy
       scrollWidth: th.scrollWidth,
       clientWidth: th.clientWidth,
     }));
-    const cell = table.querySelector("tbody tr td:nth-child(3)");
+    const cell = table.querySelector("tbody tr td:nth-child(4)");
     const cellRect = cell?.getBoundingClientRect();
     const lignes = Array.from(
       table.querySelectorAll("tbody tr"),
@@ -766,6 +769,7 @@ test("Anomalie 1 — colonne « Bien Loué » : nom long sans débordement", asy
   // 4. …et les autres colonnes conservent leurs largeurs (ni
   //    rognées, ni écrasées par le nom du bien).
   const attendu: Array<[string, number, number]> = [
+    ["N°", 20, 60],
     ["Locataire", 150, 280],
     ["Ref", 60, 120],
     ["Loyer", 80, 150],
@@ -837,7 +841,7 @@ async function mesurerTableauBien(
       const table = Array.from(document.querySelectorAll("table")).find((t) =>
         (t.querySelector("thead")?.textContent || "").includes("Bien Loué"),
       );
-      const cell = table?.querySelector("tbody tr td:nth-child(3)");
+      const cell = table?.querySelector("tbody tr td:nth-child(4)");
       if (cell) cell.textContent = text;
     }, bienTexte);
   }
@@ -859,7 +863,7 @@ async function mesurerTableauBien(
       scrollWidth: th.scrollWidth,
       clientWidth: th.clientWidth,
     }));
-    const cell = table.querySelector("tbody tr td:nth-child(3)");
+    const cell = table.querySelector("tbody tr td:nth-child(4)");
     const cellRect = cell?.getBoundingClientRect();
     const lignes = Array.from(table.querySelectorAll("tbody tr")).filter(
       (tr) =>
@@ -918,6 +922,7 @@ test("Anomalie 1 — nom de bien court : largeurs A4 et tableau complets", async
   expect(bienCol!.width).toBeLessThanOrEqual(100);
 
   const attendu: Array<[string, number, number]> = [
+    ["N°", 20, 60],
     ["Locataire", 150, 280],
     ["Ref", 60, 120],
     ["Loyer", 80, 150],
@@ -959,9 +964,11 @@ test("Anomalie 1 — PDF A4 : en-têtes, noms et montants lisibles", async ({
     const out: string[] = [];
     for (const tr of Array.from(table?.querySelectorAll("tbody tr") || [])) {
       const tds = tr.querySelectorAll("td");
-      if (tds.length < 6) continue;
-      out.push((tds[3].textContent || "").trim());
+      // 7 cellules : N° / Locataire / Ref / Bien Loué / Loyer /
+      // Net / Observations — montants en 5ᵉ (Loyer) et 6ᵉ (Net).
+      if (tds.length < 7) continue;
       out.push((tds[4].textContent || "").trim());
+      out.push((tds[5].textContent || "").trim());
     }
     return out.filter((m) => m.length > 0);
   });
@@ -985,6 +992,7 @@ test("Anomalie 1 — PDF A4 : en-têtes, noms et montants lisibles", async ({
 
   // 1. Tous les en-têtes de colonnes sont présents et lisibles.
   for (const enTete of [
+    "N°",
     "Locataire",
     "Ref",
     "Bien Loué",
