@@ -29,6 +29,7 @@ import {
   type ArriereAjoutee,
 } from "../lib/bulletinArrieresManuels";
 import { numeroterLocataires } from "../lib/bulletinNumerotation";
+import { isTenantOccupePourPeriode } from "../lib/tenantPeriode";
 import { OwnerBulletinArrieresPicker } from "./OwnerBulletinArrieresPicker";
 import {
   selectChargesBulletin,
@@ -620,17 +621,12 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
         : date.getFullYear() * 12 + date.getMonth();
     };
 
-    const isTenantActiveForPeriod = (tenant: Tenant) => {
-      const status = String(tenant.statut || "").toLocaleLowerCase("fr-FR");
-      if (
-        !tenant.dateSortie &&
-        ["parti", "résilié", "archive", "archivé"].includes(status)
-      ) {
-        return false;
-      }
-      const endMonth = getDateMonthIndex(tenant.dateSortie);
-      return endMonth === null || endMonth >= selectedMonthIndex;
-    };
+    // Règle EXISTANTE d'occupation / statut (statut parti ou
+    // archivé, date de sortie antérieure au mois du bulletin),
+    // partagée avec le sélecteur d'arriérés via
+    // `src/lib/tenantPeriode.ts` — aucun comportement modifié.
+    const isTenantActiveForPeriod = (tenant: Tenant) =>
+      isTenantOccupePourPeriode(tenant, bulletinPeriod);
 
     const findActiveTenant = (
       bienId: string,
@@ -932,11 +928,18 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
   // Les calculs d'arriérés (`selectionnerArrieres`), les impayés, les
   // historiques et les soldes restent INTACTS : seule la composition
   // du bulletin change.
+  //
+  // La fenêtre liste MAINTENANT TOUS les locataires admissibles du
+  // bien / immeuble sélectionné (avec ou sans arriéré) : le filtre
+  // « possède un arriéré » ne conditionne plus l'affichage. Le
+  // périmètre, lui, reste strict (propriétaire, immeuble, occupation
+  // et statut) — voir `construireCandidatsArrieres`.
   // ============================================================
   const arrieresCandidats: ArriereAjoutee[] = useMemo(
     () =>
       construireCandidatsArrieres({
         paiements: displayPayments,
+        locataires: displayTenants,
         periodeBulletin: bulletinPeriod,
         proprietaireId: owner.id,
         biens: [
@@ -2193,8 +2196,9 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
               </button>
               {/* NOUVEAU : ajout MANUEL des locataires en arriéré.
                   Aucun locataire n'est ajouté automatiquement : la
-                  fenêtre ne liste que les arriérés du bien sélectionné
-                  et rien n'entre dans le bulletin sans validation. */}
+                  fenêtre liste TOUS les locataires du bien sélectionné
+                  (avec ou sans arriéré) et rien n'entre dans le
+                  bulletin sans validation. */}
               <button
                 type="button"
                 onClick={() => {
@@ -2212,8 +2216,8 @@ export const OwnerBulletinModal: React.FC<OwnerBulletinModalProps> = ({
                 className="mt-2 text-[10px] leading-relaxed text-slate-400"
               >
                 {arrieresCandidats.length === 0
-                  ? "Aucun locataire en arriéré disponible pour ce bien."
-                  : `${arrieresCandidats.length} locataire(s) en arriéré disponible(s) pour ce bien — aucun ajout automatique.`}
+                  ? "Aucun locataire disponible pour ce bien."
+                  : `${arrieresCandidats.length} locataire(s) disponible(s) pour ce bien — aucun ajout automatique.`}
                 {arrieresAjoutes.length > 0
                   ? ` ${arrieresAjoutes.length} ligne(s) d'arriéré actuellement ajoutée(s) au bulletin.`
                   : ""}

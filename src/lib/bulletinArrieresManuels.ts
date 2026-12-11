@@ -13,6 +13,14 @@
  *   - anti-doublon par identifiant unique (id du paiement) ;
  *   - retrait d'une ligne sans aucune écriture en base.
  *
+ * MISE À JOUR (mission « tous les locataires dans le sélecteur ») :
+ * la fenêtre de sélection propose MAINTENANT TOUS les locataires
+ * admissibles du bien / immeuble sélectionné, et non plus seule-
+ * ment ceux qui ont un arriéré. Les lignes d'arriéré existantes
+ * sont conservées à l'identique (mêmes identifiants, mêmes montants
+ * réels) ; les locataires sans arriéré sont proposés en complément
+ * avec un montant RÉEL de 0 — aucun montant n'est inventé.
+ *
  * AUCUNE formule de calcul : les montants (`arrieres`, `net`,
  * `reglement`) sont recopiés tels quels depuis les candidats produits
  * par les fonctions métier existantes. Aucun paiement, quittance ou
@@ -31,12 +39,30 @@ import {
   selectionnerArrieres,
   type PaiementArriere,
 } from "./bulletinArrieres";
+import { isTenantOccupePourPeriode } from "./tenantPeriode";
 
 /** Sous-ensemble de `Payment` consommé par le sélecteur. */
 export interface SourceArriere extends PaiementArriere {
   locataireId?: string;
   locataireNom?: string;
   bienNom?: string;
+}
+
+/** Sous-ensemble de `Tenant` consommé par le sélecteur. */
+export interface SourceLocataire {
+  id: string;
+  ref?: string;
+  prenom?: string;
+  nom?: string;
+  /** Bien (unité / bien) rattaché au locataire. */
+  bienId?: string;
+  /** Nom du bien, pour l'identification dans le sélecteur. */
+  bienNom?: string;
+  /** Propriétaire rattaché au locataire (filtrage strict). */
+  proprietaireId?: string;
+  statut?: string;
+  dateEntree?: string;
+  dateSortie?: string;
 }
 
 /**
@@ -63,18 +89,36 @@ export interface ArriereAjoutee {
 }
 
 /**
- * Candidats = paiements antérieures réellement impayés du propriétaire,
- * strictement rattachés à l'immeuble sélectionné.
+ * Candidats de la fenêtre de sélection = TOUS les locataires
+ * admissibles du propriétaire, strictement rattachés au bien /
+ * immeuble sélectionné (le filtre « possède un arriéré » ne
+ * conditionne PLUS l'affichage).
  *
- * Le filtrage combine :
- *   1. `selectionnerArrieres` — propriétaire, périodes strictement
- *      antérieures, biens du propriétaire, solde réellement impayé ;
- *   2. `isInBuildingScope` — relations immeuble / logement / bien de
- *      l'immeuble sélectionné (règles 1 à 7 documentées dans
- *      `bulletinScope.ts`, aucune nouvelle règle inventée).
+ * Deux familles de lignes, combinées :
+ *
+ *   1. LIGNES D'ARRIÉRÉ (inchangées) : `selectionnerArrieres` —
+ *      propriétaire, périodes strictement antérieures, biens du
+ *      propriétaire, solde réellement impayé — puis
+ *      `isInBuildingScope` (règles 1 à 7 documentées dans
+ *      `bulletinScope.ts`). Montants RÉELS recalculés par les
+ *      fonctions métier existantes, identifiants = id du paiement
+ *      (anti-doublon et persistance inchangés).
+ *
+ *   2. LIGNES LOCATAIRE SANS ARRIÉRÉ (nouveau) : tout locataire du
+ *      propriétaire rattaché au périmètre et encore occupant pour
+ *      la période, qui n'est pas déjà proposé par une ligne
+ *      d'arriéré. Montant affiché = 0 (aucun arriéré n'est inventé),
+ *      `reglement` = 0 et `net` = 0 (aucun re-crédit).
+ *
+ * Le périmètre n'est JAMAIS remplacé par une récupération générale
+ * des locataires : propriétaire (identité + bien du propriétaire),
+ * immeuble (`isInBuildingScope`) et occupation/statut
+ * (`isTenantOccupePourPeriode`, règle existante) restent exigés.
  */
 export function construireCandidatsArrieres(args: {
   paiements: SourceArriere[];
+  /** Tous les locataires connus (le sélecteur n'est plus limité aux arriérés). */
+  locataires?: SourceLocataire[];
   periodeBulletin: string;
   proprietaireId: string;
   biens: Array<string | undefined | null>;
@@ -86,13 +130,28 @@ export function construireCandidatsArrieres(args: {
   /** Observation d'origine (fonction existante du composant). */
   observations?: (periode: string) => string;
 }): ArriereAjoutee[] {
-  return selectionnerArrieres(args.paiements, {
+  const lignesArrieres = selectionnerArrieres(args.paiements, {
     periodeBulletin: args.periodeBulletin,
     proprietaireId: args.proprietaireId,
     biens: args.biens,
-  })
-    .filter(({ paiement }) => isInBuildingScope(paiement.bienId, args.scope))
-    .map(({ paiement, montantDu }) => ({
+  }).filter(({ paiement }) => isInBuildingScope(paiement.bienId, args.scope));
+
+  // Locataires DÉJÀ proposés via une ligne d'arriéré : jamais deux
+  // fois le même locataire dans la fenêtre.
+  const locatairesDejaProposes = new Set(
+    lignesArrieres
+      .map(({ paiement }) => paiement.locataireId)
+      .filter((id): id is string => Boolean(id)),
+  );
+
+  // Biens du propriétaire (périmètre propriétaire, identique à celui
+  // transmis pour les paiements).
+  const biensProprietaire = new Set(
+    args.biens.filter((id): id is string => Boolean(id)),
+  );
+
+  const candidatsArrieres: ArriereAjoutee[] = lignesArrieres.map(
+    ({ paiement, montantDu }) => ({
       id: paiement.id,
       locataire: paiement.locataireNom || "—",
       ref: args.trouverRef?.(paiement.locataireId) || "—",
@@ -107,7 +166,54 @@ export function construireCandidatsArrieres(args: {
       immeubleId: (args.scope.selectedBuildingId || "").trim() || undefined,
       proprietaireId: args.proprietaireId,
       periode: args.periodeBulletin,
+    }),
+  );
+
+  const candidatsSansArriere: ArriereAjoutee[] = (args.locataires || [])
+    .filter((l) => Boolean(l && typeof l.id === "string" && l.id !== ""))
+    // Isolation par propriétaire : identité du propriétaire, puis
+    // rattachement du locataire à un bien DE CE propriétaire.
+    .filter(
+      (l) =>
+        l.proprietaireId === undefined ||
+        l.proprietaireId === args.proprietaireId,
+    )
+    .filter(
+      (l) =>
+        typeof l.bienId === "string" &&
+        l.bienId !== "" &&
+        biensProprietaire.has(l.bienId),
+    )
+    // Isolation par immeuble sélectionné (règles 1 à 7 de
+    // `bulletinScope`, jamais contournées).
+    .filter((l) => isInBuildingScope(l.bienId, args.scope))
+    // Règles existantes de dates d'occupation et de statut.
+    .filter((l) => isTenantOccupePourPeriode(l, args.periodeBulletin))
+    // Jamais deux fois le même locataire (une ligne d'arriéré le
+    // porte déjà, montant réel compris).
+    .filter((l) => !locatairesDejaProposes.has(l.id))
+    .map((l) => ({
+      id: l.id,
+      locataire:
+        [l.prenom, l.nom].filter(Boolean).join(" ").trim() || "—",
+      ref: l.ref || "—",
+      // AUCUN montant inventé : sans arriéré, le solde réel est 0
+      // (les arriérés éventuels sont déjà portés par les lignes
+      // d'arriéré ci-dessus, aux identifiants d'origine).
+      reglement: 0,
+      arrieres: 0,
+      net: 0,
+      observations: "Aucun arriéré antérieur",
+      bienId: l.bienId,
+      bienNom: args.trouverBienNom?.(l.bienId) || l.bienNom || "—",
+      immeubleId: (args.scope.selectedBuildingId || "").trim() || undefined,
+      proprietaireId: args.proprietaireId,
+      periode: args.periodeBulletin,
     }));
+
+  // Les lignes d'arriéré existantes conservent leur ordre d'origine,
+  // suivies des locataires sans arriéré (ordre des données).
+  return [...candidatsArrieres, ...candidatsSansArriere];
 }
 
 /** Identifiants déjà présents dans le bulletin (anti-doublon). */

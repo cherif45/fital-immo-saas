@@ -36,6 +36,7 @@ import {
   properties,
   settings,
   tenants,
+  tenantAutreProprietaire,
   units,
   payments,
 } from "./harness-data";
@@ -145,7 +146,10 @@ function App() {
       properties={properties}
       buildings={buildings}
       units={units}
-      tenants={tenants}
+      // Locataire d'un AUTRE propriétaire ajouté aux données du
+      // bundle interactif : le sélecteur ne doit jamais le proposer
+      // (isolation propriétaire vérifiée dans bulletin-a4.spec.ts).
+      tenants={[...tenants, tenantAutreProprietaire]}
       payments={[...payments, ...arrieresPayments, cautionPayment]}
       invoices={[invoiceB2]}
       maintenance={[maintenanceB2]}

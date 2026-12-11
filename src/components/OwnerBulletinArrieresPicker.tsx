@@ -2,11 +2,16 @@
  * ============================================================
  * SÉLECTEUR D'ARRIÉRÉS MANUELS DU BULLETIN (nouveau)
  * ------------------------------------------------------------
- * Fenêtre de sélection à sélection MULTIPLE qui liste
- * EXCLUSIVEMENT les arriérés du bien / immeuble sélectionné dans
- * le bulletin (les candidats sont calculés par
+ * Fenêtre de sélection à sélection MULTIPLE qui liste TOUS les
+ * locataires rattachés au bien / immeuble sélectionné dans le
+ * bulletin — avec ou sans arriéré (les candidats sont calculés par
  * `construireCandidatsArrieres` : fonctions métier existantes,
- * aucune formule nouvelle).
+ * aucune formule nouvelle, périmètre propriétaire / immeuble /
+ * occupation strictement conservé).
+ *
+ * Les montants affichés sont les montants RÉELS : un locataire
+ * sans arriéré est proposé pour 0 FCFA — aucun montant n'est
+ * inventé ni majoré.
  *
  * Aucun ajout automatique : rien n'est ajouté au bulletin sans un
  * clic explicite sur « Ajouter au bulletin ». Le retrait d'une
@@ -30,7 +35,8 @@ export interface OwnerBulletinArrieresPickerProps {
   open: boolean;
   /** Libellé du bien / immeuble sélectionné (contexte affiché). */
   immeubleLabel: string;
-  /** Candidats strictement rattachés au bien sélectionné. */
+  /** Candidats strictement rattachés au bien sélectionné (tous les
+   * locataires admissibles, avec ou sans arriéré). */
   candidats: ArriereAjoutee[];
   /** Identifiants déjà présents dans le bulletin (étiquette « Déjà ajouté »). */
   ajoutes: Set<string>;
@@ -86,8 +92,9 @@ export const OwnerBulletinArrieresPicker = ({
               </span>
             </p>
             <p className="text-[10px] text-[#6B7C94] mt-1">
-              Seuls les arriérés réellement impayés de ce bien sont
-              proposés. Aucun montant n'est ajouté sans votre validation.
+              Tous les locataires de ce bien sont proposés, y compris ceux
+              qui n'ont pas d'arriéré (montant réel affiché : 0). Aucun
+              montant n'est ajouté sans votre validation.
             </p>
           </div>
           <button
@@ -107,7 +114,7 @@ export const OwnerBulletinArrieresPicker = ({
               data-testid="arriere-empty"
               className="text-[12px] text-[#A8B4C4] italic bg-[#1E2E45] border border-white/10 rounded-xl p-4 text-center"
             >
-              Aucun locataire en arriéré disponible pour ce bien.
+              Aucun locataire disponible pour ce bien.
             </p>
           ) : (
             candidats.map((c) => {

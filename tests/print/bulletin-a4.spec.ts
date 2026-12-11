@@ -22,8 +22,9 @@
  *  2. INTERACTIF (page `bulletin-live.html` + bundle
  *     `bulletin-client.js`) : scénarios A → H du sélecteur
  *     d'arriérés manuels (aucun ajout auto, ajout multiple,
- *     isolation par bien, changement de bien, anti-doublon,
- *     retrait, calculs, état vide).
+ *     TOUS les locataires du bien — avec et sans arriéré —,
+ *     isolation par bien et par propriétaire, changement de bien,
+ *     anti-doublon, retrait, calculs, bien sans locataire).
  *
  * Aucun appel réseau ni écriture Supabase : le bundle embarque un
  * mock de persistance identique à `App.tsx`.
@@ -750,8 +751,10 @@ test("Interactif — A : aucun ajout automatique ; B : ajout manuel via le séle
   );
   const hint = page.locator('[data-testid="arrieres-hint"]');
   await expect(hint).toContainText("aucun ajout automatique");
-  // L'immeuble bld-1 est auto-sélectionné : 2 candidats (pas 3).
-  await expect(hint).toContainText(/2 locataire\(s\) en arriéré disponible/);
+  // L'immeuble bld-1 est auto-sélectionné : ses 2 locataires
+  // (tous deux avec un arriéré) — et eux seuls du propriétaire
+  // appartenant à bld-1.
+  await expect(hint).toContainText(/2 locataire\(s\) disponible/);
   await expect(
     page.locator('[data-testid="arrieres-picker-overlay"]'),
     "fenêtre fermée au départ",
@@ -766,12 +769,14 @@ test("Interactif — A : aucun ajout automatique ; B : ajout manuel via le séle
   await expect(options.filter({ hasText: "Aïssatou Ndiaye" })).toHaveCount(1);
   await expect(options.filter({ hasText: "Ibrahima Sarr" })).toHaveCount(1);
   // Isolation : aucun candidat d'un autre bien / autre propriétaire /
-  // intégralement réglé.
+  // locataire d'un AUTRE propriétaire même sans arriéré.
   await expect(options.filter({ hasText: "Fatou Diop" })).toHaveCount(0);
   await expect(
     options.filter({ hasText: "Locataire Autre Propriétaire" }),
+    "locataire d'un autre propriétaire jamais proposé",
   ).toHaveCount(0);
   await expect(options.filter({ hasText: "Ousmane Fall" })).toHaveCount(0);
+  await expect(options.filter({ hasText: "Khadija" })).toHaveCount(0);
   await expect(page.locator('[data-testid="arrieres-confirm"]')).toBeDisabled();
 
   await page.screenshot({
@@ -839,9 +844,10 @@ test("Interactif — A : aucun ajout automatique ; B : ajout manuel via le séle
 });
 
 // ============================================================
-// 5. INTERACTIF — SCÉNARIOS C + D + E + H (isolation / bien / doublons / vide)
+// 5. INTERACTIF — SCÉNARIOS C + D + E + H (isolation / bien /
+//    doublons / locataire sans arriéré)
 // ============================================================
-test("Interactif — C/D : isolation et changement de bien ; E : doublons ; H : état vide", async ({
+test("Interactif — C/D : isolation et changement de bien ; E : doublons ; H : locataire sans arriéré", async ({
   page,
 }) => {
   await page.setViewportSize(A4);
@@ -868,37 +874,57 @@ test("Interactif — C/D : isolation et changement de bien ; E : doublons ; H : 
   // bld-2 : les lignes de bld-1 sont RETIRÉES (pas masquées).
   await select.selectOption("bld-2");
   await expect(lignes, "lignes d'un autre immeuble conservées").toHaveCount(0);
-  await expect(hint).toContainText("1 locataire\(s\) en arriéré disponible");
-  let details = await page.evaluate(() => window.__fital?.details());
-  expect(
-    (details as { arrieresAjoutes?: unknown[] })?.arrieresAjoutes ?? [],
-    "persistance non recalculée au changement de bien",
-  ).toHaveLength(0);
+  // bld-2 : 2 locataires — Fatou Diop (arriéré) + Ousmane Fall
+  // (SANS arriéré) : le filtre « possède un arriéré » a disparu.
+  await expect(hint).toContainText("2 locataire\(s\) disponible");
+  // La persistance est écrite par un `useEffect` (recalcul complet) :
+  // on POLLE jusqu'à ce que `detailsBulletin.arrieresAjoutes` soit
+  // vidé, faute de quoi le test échouerait sur une simple course
+  // entre l'évaluation et le cycle d'effets React.
+  await expect
+    .poll(
+      async () => {
+        const d = await page.evaluate(() => window.__fital?.details());
+        return (
+          (d as { arrieresAjoutes?: unknown[] })?.arrieresAjoutes ?? []
+        ).length;
+      },
+      { message: "persistance non recalculée au changement de bien" },
+    )
+    .toBe(0);
 
-  // ── C : bld-2 ne propose QUE ses propres arriérés.
+  // ── C : bld-2 ne propose QUE SES locataires (arriéré ou non).
   await page.click('[data-testid="open-arrieres-picker"]');
   const optionsBld2 = page.locator('[data-testid="arriere-option"]');
-  await expect(optionsBld2).toHaveCount(1);
-  await expect(optionsBld2.first()).toContainText("Fatou Diop");
-  await expect(optionsBld2.first()).toContainText("90 000");
+  await expect(optionsBld2).toHaveCount(2);
+  await expect(optionsBld2.nth(0)).toContainText("Fatou Diop");
+  await expect(optionsBld2.nth(0)).toContainText("90 000");
+  // Le locataire SANS arriéré du même bien est aussi proposé,
+  // pour son montant réel (0 — aucun arriéré fictif).
+  await expect(optionsBld2.nth(1)).toContainText("Ousmane Fall");
+  await expect(optionsBld2.nth(1)).toContainText("0 FCFA");
   await page.screenshot({
     path: path.join(artifactsDir, "bulletin-picker-bld2.png"),
     fullPage: false,
   });
   await page.click('button:has-text("Annuler")');
 
-  // ── H : bld-3 → aucun arriéré, message explicite.
+  // ── H : bld-3 → pas d'arriéré, mais son locataire est proposé
+  //    (montant réel 0) ; l'état vide n'apparaît que si le bien est
+  //    réellement vide (couvert par le test node du composant).
   await select.selectOption("bld-3");
-  await expect(hint).toContainText(
-    "Aucun locataire en arriéré disponible pour ce bien.",
-  );
+  await expect(hint).toContainText("1 locataire\(s\) disponible");
   await expect(lignes).toHaveCount(0);
   await page.click('[data-testid="open-arrieres-picker"]');
-  await expect(page.locator('[data-testid="arriere-empty"]')).toContainText(
-    "Aucun locataire en arriéré disponible pour ce bien.",
+  const optionsBld3 = page.locator('[data-testid="arriere-option"]');
+  await expect(optionsBld3).toHaveCount(1);
+  await expect(optionsBld3.first()).toContainText(
+    "Khadija Ndiaye-Cissokho Bâ",
   );
+  await expect(optionsBld3.first()).toContainText("0 FCFA");
   await expect(
-    page.locator('[data-testid="arriere-option"]'),
+    page.locator('[data-testid="arriere-empty"]'),
+    "bld-3 a un locataire : pas d'état vide",
   ).toHaveCount(0);
   await page.screenshot({
     path: path.join(artifactsDir, "bulletin-picker-empty.png"),
@@ -909,7 +935,7 @@ test("Interactif — C/D : isolation et changement de bien ; E : doublons ; H : 
   // ── Retour bld-1 : aucune accumulation (recalcul complet).
   await select.selectOption("bld-1");
   await expect(lignes).toHaveCount(0);
-  await expect(hint).toContainText("2 locataire\(s\) en arriéré disponible");
+  await expect(hint).toContainText("2 locataire\(s\) disponible");
 
   // ── E : ré-ajout → une seule fois, option marquée « Déjà ajouté ».
   await page.click('[data-testid="open-arrieres-picker"]');
@@ -921,7 +947,7 @@ test("Interactif — C/D : isolation et changement de bien ; E : doublons ; H : 
   await page.click('[data-testid="arrieres-confirm"]');
   await expect(lignes, "doublon à l'ajout").toHaveCount(2);
 
-  details = await page.evaluate(() => window.__fital?.details());
+  const details = await page.evaluate(() => window.__fital?.details());
   const ids = (
     (details as { arrieresAjoutes?: Array<{ id: string }> })
       ?.arrieresAjoutes ?? []

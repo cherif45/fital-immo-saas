@@ -238,6 +238,30 @@ export const tenants = [
   },
 ] as unknown as Tenant[];
 
+/**
+ * Locataire d'un AUTRE propriétaire (own-2) rattaché à un bien du
+ * propriétaire affiché (unit-1) : il ne doit JAMAIS figurer dans le
+ * sélecteur d'arriérés du bulletin own-1 (isolation propriétaire),
+ * y compris depuis la mission « tous les locataires » où le filtre
+ * « possède un arriéré » ne masque plus ce cas.
+ *
+ * Transmis UNIQUEMENT au bundle interactif (`client-entry.tsx`) :
+ * le harnais d'impression statique et le rapport de caisse reste
+ * inchangés (données de test isolées, aucune écriture Supabase).
+ */
+export const tenantAutreProprietaire = {
+  id: "tnt-x",
+  ref: "LOC-0099",
+  prenom: "Locataire",
+  nom: "Autre Propriétaire",
+  bienId: "unit-1",
+  bienNom: "Appartement 1",
+  proprietaireId: "own-2",
+  dateEntree: "2024-03-01",
+  loyerMensuel: 150000,
+  statut: "Actif",
+} as unknown as Tenant;
+
 /** Loyers de la période du bulletin (tous réglés). */
 export const payments = ["tnt-1", "tnt-2", "tnt-3", "tnt-4", "tnt-5"].map(
   (id, i) => ({

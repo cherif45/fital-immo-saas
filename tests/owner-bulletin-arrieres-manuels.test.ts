@@ -15,7 +15,14 @@
  *   E. anti-doublon par identifiant unique ;
  *   F. retrait avant validation (sans écriture) ;
  *   G. calculs inchangés (règlement / arriérés / net) ;
- *   H. état vide explicite du sélecteur.
+ *   H. état vide explicite du sélecteur ;
+ *   I. TOUS les locataires du bien sont proposés (avec et sans
+ *      arriéré, montant réel de 0 pour les seconds) ;
+ *   J. périmètre : autres biens et autres propriétaires exclus ;
+ *   K. règles d'occupation / de statut conservées ;
+ *   L. sélection multiple, confirmation des seuls cochés, aucun
+ *      arriéré fictif ;
+ *   M. numérotation correcte après ajout puis retrait.
  *
  * Rendus réels via `react-dom/server` (même technique que
  * `tests/daily-amounts-consistency.test.ts`) : le composant
@@ -43,6 +50,7 @@ import {
   idsArrieresAjoutes,
   type ArriereAjoutee,
   type SourceArriere,
+  type SourceLocataire,
 } from "../src/lib/bulletinArrieresManuels";
 import type { BuildingScope } from "../src/lib/bulletinScope";
 import {
@@ -59,6 +67,7 @@ import {
   properties,
   settings,
   tenants,
+  tenantAutreProprietaire,
   units,
   payments,
 } from "./print/harness-data";
@@ -83,14 +92,28 @@ function scopeDe(selectedBuildingId?: string): BuildingScope {
 }
 
 /**
+ * Locataires transmis au sélecteur : ceux du harnais + le
+ * locataire d'un AUTRE propriétaire (jamais proposé — scénario J).
+ */
+const locatairesTest: SourceLocataire[] = [
+  ...tenants,
+  tenantAutreProprietaire,
+];
+
+/**
  * Candidats exactement comme OwnerBulletinModal les construit
  * (mêmes arguments : biens = unités + biens + immeubles du
  * propriétaire, ref / nom de bien / observations via les fonctions
  * existantes).
  */
-function candidats(selectedBuildingId?: string): ArriereAjoutee[] {
+function candidatsAvec(
+  locataires: SourceLocataire[],
+  selectedBuildingId?: string,
+  paiements: SourceArriere[] = ALL_PAYMENTS as unknown as SourceArriere[],
+): ArriereAjoutee[] {
   return construireCandidatsArrieres({
-    paiements: ALL_PAYMENTS as unknown as SourceArriere[],
+    paiements,
+    locataires,
     periodeBulletin: period,
     proprietaireId: owner.id,
     biens: [
@@ -107,6 +130,11 @@ function candidats(selectedBuildingId?: string): ArriereAjoutee[] {
       buildings.find((b) => b.id === bienId)?.nom,
     observations: () => "Arriéré antérieur",
   });
+}
+
+/** Candidats du harnais (locataires own-1 + locataire own-2). */
+function candidats(selectedBuildingId?: string): ArriereAjoutee[] {
+  return candidatsAvec(locatairesTest, selectedBuildingId);
 }
 
 /** Rendu HTML réel du bulletin (aucun effet React au rendu statique). */
@@ -211,15 +239,21 @@ test("A — le bulletin normal ne contient AUCUNE ligne d'arriéré automatique"
   assert.deepEqual(ARREARAGE.tous, [100000, 125000, 90000]);
 
   // Le bouton d'ajout manuel est présent, et l'indication explicite
-  // d'« aucun ajout automatique » avec le nombre de candidats.
+  // d'« aucun ajout automatique » avec le nombre de candidats :
+  // TOUS les locataires du propriétaire sont proposés (5), et non
+  // plus seulement les 3 qui ont un arriéré.
   assert.equal(countTestid(html, "open-arrieres-picker"), 1);
   const hint = testidText(html, "arrieres-hint");
   assert.match(
     hint,
-    /3 locataire\(s\) en arriéré disponible\(s\) pour ce bien/,
+    /5 locataire\(s\) disponible\(s\) pour ce bien/,
     `hint = « ${hint} »`,
   );
   assert.match(hint, /aucun ajout automatique/);
+  assert.ok(
+    !hint.includes("en arriéré disponible"),
+    "le compteur ne doit plus limiter la liste aux arriérés",
+  );
   assert.ok(
     !hint.includes("actuellement ajoutée"),
     "aucune ligne d'arriéré ajoutée au départ",
@@ -234,7 +268,13 @@ test("A — le bulletin normal ne contient AUCUNE ligne d'arriéré automatique"
 // ============================================================
 test("B — ajout manuel : les lignes choisies apparaissent dans le bulletin", () => {
   const tous = candidats();
-  assert.equal(tous.length, 3, "3 arriérés éligibles en vue d'ensemble");
+  // 5 locataires du propriétaire : 3 avec arriéré + 2 sans arriéré.
+  assert.equal(tous.length, 5, "5 locataires éligibles en vue d'ensemble");
+  assert.deepEqual(
+    tous.filter((c) => c.arrieres > 0).map((c) => c.id),
+    ["pay-ar-1", "pay-ar-2", "pay-ar-3"],
+    "seuls les arriérés réels portent un montant",
+  );
 
   // L'utilisateur choisit les 2 premiers (bld-1) dans le sélecteur.
   const selection = tous.filter((c) => c.id === "pay-ar-1" || c.id === "pay-ar-2");
@@ -269,24 +309,43 @@ test("B — ajout manuel : les lignes choisies apparaissent dans le bulletin", (
 // ============================================================
 // SCÉNARIO C — ISOLATION PAR BIEN / PROPRIÉTAIRE
 // ============================================================
-test("C — isolation : chaque immeuble ne propose que SES arriérés", () => {
-  // Vue d'ensemble (aucun immeuble sélectionné) : les 3 éligibles.
+test("C — isolation : chaque immeuble ne propose que SES locataires", () => {
+  // Vue d'ensemble (aucun immeuble sélectionné) : les 5 locataires
+  // admissibles (3 lignes d'arriéré + 2 locataires sans arriéré).
   const vueEnsemble = candidats().map((c) => c.id).sort();
-  assert.deepEqual(vueEnsemble, ["pay-ar-1", "pay-ar-2", "pay-ar-3"]);
+  assert.deepEqual(vueEnsemble, [
+    "pay-ar-1",
+    "pay-ar-2",
+    "pay-ar-3",
+    "tnt-4",
+    "tnt-5",
+  ]);
 
-  // bld-1 → uniquement unit-1 + unit-2 (jamais unit-3 de bld-2).
+  // bld-1 → uniquement unit-1 + unit-2 (jamais unit-3 de bld-2) :
+  // ses 2 locataires ont un arriéré, donc 2 lignes d'arriéré.
   const bld1 = candidats("bld-1").map((c) => c.id).sort();
   assert.deepEqual(bld1, ["pay-ar-1", "pay-ar-2"]);
 
-  // bld-2 → uniquement unit-3 (jamais les lignes de bld-1).
+  // bld-2 → uniquement unit-3 + unit-4 : Fatou Diop (arriéré) puis
+  // Ousmane Fall (SANS arriéré, montant 0).
   const bld2 = candidats("bld-2").map((c) => c.id);
-  assert.deepEqual(bld2, ["pay-ar-3"]);
+  assert.deepEqual(bld2, ["pay-ar-3", "tnt-4"]);
+  assert.equal(
+    candidats("bld-2").find((c) => c.id === "tnt-4")?.arrieres,
+    0,
+    "un locataire sans arriéré est proposé pour 0, jamais majoré",
+  );
 
-  // bld-3 → aucun arriéré (état vide explicite, scénario H).
-  assert.deepEqual(candidats("bld-3"), []);
+  // bld-3 → son unique locataire, sans arriéré (montant 0).
+  const bld3 = candidats("bld-3");
+  assert.deepEqual(bld3.map((c) => c.id), ["tnt-5"]);
+  assert.equal(bld3[0].arrieres, 0);
 
-  // AUTRE PROPRIÉTAIRE : pay-ar-4 (own-2, sur unit-1) n'apparaît
-  // JAMAIS, quelle que soit la sélection.
+  // AUTRE PROPRIÉTAIRE : pay-ar-4 (own-2, sur unit-1) et son
+  // locataire tnt-x n'apparaissent JAMAIS, quelle que soit la
+  // sélection. Un locataire sans arriéré d'un AUTRE propriétaire
+  // non plus (c'est le filtre « possède un arriéré » qui, avant la
+  // mission, masquait ce cas).
   for (const scope of ["", "bld-1", "bld-2", "bld-3"]) {
     const ids = candidats(scope).map((c) => c.id);
     assert.ok(
@@ -294,16 +353,22 @@ test("C — isolation : chaque immeuble ne propose que SES arriérés", () => {
       `pay-ar-4 (autre propriétaire) ne doit pas être proposé (scope « ${scope} »)`,
     );
     assert.ok(
+      !ids.includes("tnt-x"),
+      `tnt-x (autre propriétaire) ne doit pas être proposé (scope « ${scope} »)`,
+    );
+    assert.ok(
       !ids.includes("pay-ar-5"),
-      `pay-ar-5 (intégralement réglé) ne doit pas être proposé (scope « ${scope} »)`,
+      `pay-ar-5 (intégralement réglé) ne doit pas être proposé en ligne d'arriéré (scope « ${scope} »)`,
     );
   }
 
   // Les lignes ajoutées portent bien le propriétaire + l'immeuble.
-  for (const ligne of candidats("bld-1")) {
-    assert.equal(ligne.proprietaireId, owner.id);
-    assert.equal(ligne.immeubleId, "bld-1");
-    assert.equal(ligne.periode, period);
+  for (const scope of ["", "bld-1", "bld-2", "bld-3"]) {
+    for (const ligne of candidats(scope)) {
+      assert.equal(ligne.proprietaireId, owner.id, ligne.id);
+      assert.equal(ligne.immeubleId, scope || undefined, ligne.id);
+      assert.equal(ligne.periode, period, ligne.id);
+    }
   }
 });
 
@@ -311,33 +376,37 @@ test("C — isolation : chaque immeuble ne propose que SES arriérés", () => {
 // SCÉNARIO D — CHANGEMENT DE BIEN
 // ============================================================
 test("D — changement de bien : recalcul complet, aucune ligne conservée hors périmètre", () => {
-  // L'utilisateur a ajouté les 3 arriérés en vue d'ensemble.
+  // L'utilisateur a ajouté les 5 locataires en vue d'ensemble.
   const toutes = ajouterArrieresManuelles({
     existantes: [],
     selection: candidats(),
     scope: scopeDe(),
     proprietaireId: owner.id,
   });
-  assert.equal(toutes.length, 3);
+  assert.equal(toutes.length, 5);
 
   // Sélection sur bld-2 : seules les lignes de bld-2 restent.
   const versBld2 = filtrerArrieresParBien(toutes, scopeDe("bld-2"));
   assert.deepEqual(
     versBld2.map((l) => l.id),
-    ["pay-ar-3"],
+    ["pay-ar-3", "tnt-4"],
     "recalcul complet : bld-1 est réellement retiré, pas masqué",
   );
 
-  // Sélection sur bld-3 (aucun arriéré) : tout est retiré.
+  // Sélection sur bld-3 (aucun arriéré) : seules les lignes de
+  // bld-3 restent — celles de bld-1 et bld-2 sont retirées.
   const versBld3 = filtrerArrieresParBien(toutes, scopeDe("bld-3"));
-  assert.deepEqual(versBld3, []);
+  assert.deepEqual(
+    versBld3.map((l) => l.id),
+    ["tnt-5"],
+  );
 
-  // Retour en vue d'ensemble : repartir des 3 (jamais d'accumulation).
+  // Retour en vue d'ensemble : repartir des 5 (jamais d'accumulation).
   const versEnsemble = filtrerArrieresParBien(toutes, scopeDe());
-  assert.equal(versEnsemble.length, 3);
+  assert.equal(versEnsemble.length, 5);
 
   // Les tableaux d'entrée ne sont JAMAIS mutés.
-  assert.equal(toutes.length, 3, "le tableau d'entrée reste intact");
+  assert.equal(toutes.length, 5, "le tableau d'entrée reste intact");
 });
 
 // ============================================================
@@ -443,6 +512,18 @@ test("G — calculs : montants exacts des fonctions existantes, aucun re-crédit
     assert.equal(c.net, 0, `${c.id} : net = 0`);
   }
 
+  // Les locataires SANS arriéré sont proposés pour leur montant
+  // réel : 0 (aucun arriéré fictif, aucune majoration).
+  const sansArriere = tous.filter((c) => c.arrieres === 0);
+  assert.deepEqual(
+    sansArriere.map((c) => c.id),
+    ["tnt-4", "tnt-5"],
+  );
+  for (const c of sansArriere) {
+    assert.equal(c.reglement, 0, `${c.id} : règlement = 0`);
+    assert.equal(c.net, 0, `${c.id} : net = 0`);
+  }
+
   // Somme des arriérés de la vue d'ensemble.
   const totalDu = tous.reduce((s, c) => s + c.arrieres, 0);
   assert.equal(totalDu, ARREARAGE.tous.reduce((s, n) => s + n, 0));
@@ -468,9 +549,12 @@ test("G — calculs : montants exacts des fonctions existantes, aucun re-crédit
 // ============================================================
 // SCÉNARIO H — ÉTAT VIDE EXPLICITE
 // ============================================================
-test("H — état vide : message explicite quand aucun arriéré n'est disponible", () => {
-  // 1. Candidats : bld-3 n'a aucun arriéré.
-  assert.deepEqual(candidats("bld-3"), []);
+test("H — état vide : message explicite quand aucun locataire n'est disponible", () => {
+  // 1. Un bien SANS locataire admissible reste possible (immeuble
+  //    vacant, aucun paiement) : la fenêtre affiche alors l'état
+  //    vide explicite.
+  assert.deepEqual(candidatsAvec([], "bld-1", []), []);
+  assert.deepEqual(candidatsAvec([], "", []), []);
 
   // 2. Sélecteur fermé → rien n'est rendu.
   const ferme = renderToStaticMarkup(
@@ -503,7 +587,7 @@ test("H — état vide : message explicite quand aucun arriéré n'est disponibl
   assert.match(ouvert, /data-testid="arriere-empty"/);
   assert.match(
     ouvert,
-    /Aucun locataire en arriéré disponible pour ce bien\./,
+    /Aucun locataire disponible pour ce bien\./,
   );
   assert.match(ouvert, /Résidence des Palmiers/, "contexte du bien affiché");
   assert.equal(countTestid(ouvert, "arriere-option"), 0);
@@ -511,9 +595,318 @@ test("H — état vide : message explicite quand aucun arriéré n'est disponibl
   // Le bouton de validation est désactivé sans sélection.
   assert.match(ouvert, /data-testid="arrieres-confirm"[^>]*disabled/);
 
-  // 4. Le bulletin de bld-3 (via le hint) annonce aussi l'absence
-  //    d'arriéré disponible : testé dans le rendu interactif
-  //    (scénario H de `tests/print/bulletin-a4.spec.ts`).
+  // 4. Le hint du bulletin annonce le même état vide (bld-3 du
+  //    harnais a un locataire : il est vérifié dans le rendu
+  //    interactif de `tests/print/bulletin-a4.spec.ts`).
+});
+
+// ============================================================
+// OUTILS DE LECTURE DU HTML (numérotation)
+// ============================================================
+/** Cellules `<td>` d'un fragment de ligne HTML (texte brut). */
+function cellulesHtml(fragment: string): string[] {
+  return [...fragment.matchAll(/<td[^>]*>([\s\S]*?)(?=<\/td>|<td)/g)].map(
+    (m) => m[1].replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim(),
+  );
+}
+
+/** Numéro → nom de chaque ligne du tableau 2 (loyers). */
+function numerosLoyers(html: string): Map<string, string> {
+  const debut = html.indexOf("Bien Loué");
+  assert.ok(debut > 0, "tableau des loyers introuvable");
+  const segment = html.slice(debut, html.indexOf("</tbody>", debut));
+  const map = new Map<string, string>();
+  for (const tr of segment.split("<tr").slice(1)) {
+    const cells = cellulesHtml(tr);
+    if (cells.length >= 2 && /^\d+$/.test(cells[0])) {
+      map.set(cells[1], cells[0]);
+    }
+  }
+  return map;
+}
+
+/** Numéro + nom de chaque ligne du tableau 3 (arriérés ajoutés). */
+function numerosArrieres(html: string): Array<{ numero: string; nom: string }> {
+  return html
+    .split('data-testid="arriere-ligne-bulletin"')
+    .slice(1)
+    .map((fragment) => {
+      const cells = cellulesHtml(fragment);
+      return { numero: cells[0] || "", nom: cells[1] || "" };
+    });
+}
+
+// ============================================================
+// SCÉNARIO I — TOUS LES LOCATAIRES DU BIEN SONT PROPOSÉS
+// ============================================================
+test("I — le sélecteur propose TOUS les locataires du bien, avec et sans arriéré", () => {
+  // 1. Un locataire AVEC arriéré apparaît, montant réel inchangé.
+  const bld1 = candidats("bld-1");
+  const aissatou = bld1.find((c) => c.locataire === "Aïssatou Ndiaye");
+  assert.ok(aissatou, "locataire avec arriéré présent dans la fenêtre");
+  assert.equal(aissatou!.arrieres, ARREARAGE.bld1[0]);
+
+  // 2. Un locataire SANS arriéré apparaît également, pour 0 réel.
+  const bld2 = candidats("bld-2");
+  const ousmane = bld2.find((c) => c.locataire === "Ousmane Fall");
+  assert.ok(ousmane, "locataire sans arriéré présent dans la fenêtre");
+  assert.equal(ousmane!.arrieres, 0, "aucun arriéré fictif");
+  assert.equal(ousmane!.reglement, 0, "aucun règlement inventé");
+  assert.equal(ousmane!.net, 0, "aucun net inventé");
+  assert.equal(ousmane!.ref, "LOC-0045", "référence locataire conservée");
+  assert.equal(ousmane!.bienId, "unit-4", "rattachement au bien conservé");
+  assert.equal(ousmane!.proprietaireId, owner.id);
+
+  // 3. Plusieurs locataires du MÊME bien apparaissent tous.
+  assert.deepEqual(
+    bld2.map((c) => c.locataire).sort(),
+    ["Fatou Diop", "Ousmane Fall"],
+    "bld-2 : ses 2 locataires sont proposés",
+  );
+  assert.equal(bld1.length, 2, "bld-1 : ses 2 locataires sont proposés");
+
+  // 4. Les locataires d'un AUTRE bien n'apparaissent pas.
+  const idsBld1 = bld1.map((c) => c.id);
+  assert.ok(!idsBld1.includes("pay-ar-3"), "pas de locataire de bld-2");
+  assert.ok(!idsBld1.includes("tnt-4"), "pas de locataire de bld-2");
+  assert.ok(!idsBld1.includes("tnt-5"), "pas de locataire de bld-3");
+
+  // 5. Les locataires d'un AUTRE propriétaire n'apparaissent pas.
+  for (const scope of ["", "bld-1", "bld-2", "bld-3"]) {
+    const ids = candidats(scope).map((c) => c.id);
+    assert.ok(!ids.includes("tnt-x"), `tnt-x exclu (scope « ${scope} »)`);
+    assert.ok(!ids.includes("pay-ar-4"), `pay-ar-4 exclu (scope « ${scope} »)`);
+  }
+
+  // Les totaux d'arriérés restent EXACTEMENT ceux calculés par les
+  // fonctions métier existantes (aucun montant n'a été ajouté).
+  const total = candidats().reduce((s, c) => s + c.arrieres, 0);
+  assert.equal(total, ARREARAGE.tous.reduce((s, n) => s + n, 0));
+  assert.equal(total, 315000);
+});
+
+// ============================================================
+// SCÉNARIO J — PÉRIMÈTRE (BIEN ÉTRANGER / AUTRE PROPRIÉTAIRE)
+// ============================================================
+test("J — périmètre : bien étranger et autre propriétaire jamais proposés", () => {
+  const locataireBienEtranger: SourceLocataire = {
+    id: "tnt-etranger",
+    ref: "LOC-9999",
+    prenom: "Hors",
+    nom: "Périmètre",
+    bienId: "unit-99", // bien qui n'appartient PAS au propriétaire
+    bienNom: "Bien d'un tiers",
+    proprietaireId: "own-1",
+    statut: "Actif",
+    dateEntree: "2024-01-01",
+  };
+  const locataire = [...locatairesTest, locataireBienEtranger];
+
+  // Jamais proposé, en vue d'ensemble comme sur un immeuble.
+  for (const scope of ["", "bld-1", "bld-2", "bld-3"]) {
+    const ids = candidatsAvec(locataire, scope).map((c) => c.id);
+    assert.ok(
+      !ids.includes("tnt-etranger"),
+      `bien étranger exclu (scope « ${scope} »)`,
+    );
+    assert.ok(!ids.includes("tnt-x"), `autre propriétaire exclu (scope « ${scope} »)`);
+  }
+
+  // Le MÊME locataire, rattaché à un bien du propriétaire, est
+  // proposé — mais uniquement dans l'immeuble de ce bien.
+  const rattache: SourceLocataire = { ...locataireBienEtranger, bienId: "unit-3" };
+  assert.ok(
+    candidatsAvec([...locatairesTest, rattache], "bld-2").some(
+      (c) => c.id === "tnt-etranger",
+    ),
+    "locataire du bien rattaché proposé sur bld-2",
+  );
+  assert.ok(
+    !candidatsAvec([...locatairesTest, rattache], "bld-1").some(
+      (c) => c.id === "tnt-etranger",
+    ),
+    "jamais sur un autre immeuble",
+  );
+});
+
+// ============================================================
+// SCÉNARIO K — RÈGLES D'OCCUPATION ET DE STATUT
+// ============================================================
+test("K — les règles d'occupation et de statut restent respectées", () => {
+  const base: SourceLocataire = {
+    id: "tnt-k0",
+    ref: "LOC-K0",
+    prenom: "Contrôle",
+    nom: "Occupant",
+    bienId: "unit-1",
+    proprietaireId: "own-1",
+    statut: "Actif",
+    dateEntree: "2023-01-01",
+  };
+  const parti: SourceLocataire = {
+    ...base,
+    id: "tnt-k1",
+    ref: "LOC-K1",
+    prenom: "Ancien",
+    nom: "Parti",
+    statut: "Parti",
+  };
+  const archive: SourceLocataire = {
+    ...base,
+    id: "tnt-k2",
+    ref: "LOC-K2",
+    prenom: "Ancien",
+    nom: "Archivé",
+    statut: "Archivé",
+  };
+  const sortieAvantPeriode: SourceLocataire = {
+    ...base,
+    id: "tnt-k3",
+    ref: "LOC-K3",
+    prenom: "Ancien",
+    nom: "Délogé",
+    statut: "Actif",
+    dateSortie: "2020-05-01", // bien avant la période du bulletin
+  };
+  const sortieApresPeriode: SourceLocataire = {
+    ...base,
+    id: "tnt-k4",
+    ref: "LOC-K4",
+    prenom: "Futur",
+    nom: "Départ",
+    statut: "Actif",
+    dateSortie: "2099-12-01", // après la période du bulletin
+  };
+  const locataire = [
+    ...locatairesTest,
+    base,
+    parti,
+    archive,
+    sortieAvantPeriode,
+    sortieApresPeriode,
+  ];
+
+  const ids = candidatsAvec(locataire, "bld-1").map((c) => c.id);
+  assert.ok(ids.includes(base.id), "locataire en cours proposé");
+  assert.ok(ids.includes(sortieApresPeriode.id), "sortie postérieure conservée");
+  assert.ok(!ids.includes(parti.id), "locataire parti (sans date de sortie) exclu");
+  assert.ok(!ids.includes(archive.id), "locataire archivé (sans date de sortie) exclu");
+  assert.ok(
+    !ids.includes(sortieAvantPeriode.id),
+    "locataire sorti avant la période exclu",
+  );
+
+  // Même contrôle en vue d'ensemble.
+  const tous = candidatsAvec(locataire, "").map((c) => c.id);
+  assert.ok(!tous.includes(parti.id));
+  assert.ok(!tous.includes(archive.id));
+  assert.ok(!tous.includes(sortieAvantPeriode.id));
+  assert.ok(tous.includes(sortieApresPeriode.id));
+});
+
+// ============================================================
+// SCÉNARIO L — SÉLECTION MULTIPLE / CONFIRMATION / AUCUN MONTANT
+// FICTIF
+// ============================================================
+test("L — seuls les locataires cochés sont ajoutés, sans arriéré fictif", () => {
+  const bld2 = candidats("bld-2");
+  const fatou = bld2.find((c) => c.id === "pay-ar-3")!;
+  const ousmane = bld2.find((c) => c.id === "tnt-4")!;
+
+  // Confirmation avec UN SEUL locataire coché (sur deux affichés).
+  const unSeul = ajouterArrieresManuelles({
+    existantes: [],
+    selection: [ousmane],
+    scope: scopeDe("bld-2"),
+    proprietaireId: owner.id,
+  });
+  assert.deepEqual(
+    unSeul.map((l) => l.id),
+    ["tnt-4"],
+    "seul le locataire coché est ajouté",
+  );
+  assert.equal(unSeul[0].arrieres, 0, "aucun arriéré fictif n'est créé");
+
+  // Sélection multiple : les deux locataires cochés sont ajoutés.
+  const lesDeux = ajouterArrieresManuelles({
+    existantes: [],
+    selection: [ousmane, fatou],
+    scope: scopeDe("bld-2"),
+    proprietaireId: owner.id,
+  });
+  assert.deepEqual(lesDeux.map((l) => l.id).sort(), ["pay-ar-3", "tnt-4"]);
+  // Le total d'arriérés reste le solde RÉEL (la ligne sans arriéré
+  // n'ajoute ni montant ni re-crédit).
+  assert.equal(
+    lesDeux.reduce((s, l) => s + l.arrieres, 0),
+    ARREARAGE.bld2[0],
+  );
+  assert.equal(lesDeux.reduce((s, l) => s + l.reglement, 0), 0);
+  assert.equal(lesDeux.reduce((s, l) => s + l.net, 0), 0);
+
+  // Anti-doublon : ré-ajout de la même sélection → aucune ligne en plus.
+  const reajout = ajouterArrieresManuelles({
+    existantes: lesDeux,
+    selection: [ousmane, fatou],
+    scope: scopeDe("bld-2"),
+    proprietaireId: owner.id,
+  });
+  assert.equal(reajout.length, 2, "pas de doublon à l'ajout");
+
+  // Rendu : les 2 lignes sont présentes, la ligne sans arriéré
+  // affiche l'observation explicite et 0 comme montant réel.
+  const html = renderBulletin({ bulletins: [bulletinAvecArrieres(lesDeux)] });
+  assert.equal(countTestid(html, "arriere-ligne-bulletin"), 2);
+  const fragment = html
+    .split('data-testid="arriere-ligne-bulletin"')
+    .slice(1)
+    .find((f) => f.includes("Ousmane Fall"));
+  assert.ok(fragment, "la ligne du locataire sans arriéré est rendue");
+  assert.ok(fragment!.includes("Aucun arriéré antérieur"));
+  assert.ok(
+    cellulesHtml(fragment!).includes("0"),
+    `montant réel 0 affiché (cellules : ${cellulesHtml(fragment!).join(" | ")})`,
+  );
+});
+
+// ============================================================
+// SCÉNARIO M — NUMÉROTATION APRÈS AJOUT / RETRAIT
+// ============================================================
+test("M — numérotation correcte après ajout puis retrait d'un locataire sans arriéré", () => {
+  const ajoutees = [
+    candidats("bld-1").find((c) => c.id === "pay-ar-1")!,
+    candidats("bld-3").find((c) => c.id === "tnt-5")!,
+  ];
+  const html = renderBulletin({ bulletins: [bulletinAvecArrieres(ajoutees)] });
+  const loyers = numerosLoyers(html);
+  const arrieres = numerosArrieres(html);
+
+  assert.equal(arrieres.length, 2, "les 2 lignes ajoutées sont rendues");
+  for (const ligne of arrieres) {
+    const attendu = loyers.get(ligne.nom);
+    assert.ok(attendu, `${ligne.nom} numéroté dans le tableau des loyers`);
+    assert.equal(
+      ligne.numero,
+      attendu,
+      `${ligne.nom} : même numéro dans les deux tableaux`,
+    );
+  }
+  // Aucun numéro dupliqué entre locataires distincts.
+  const distincts = new Set(arrieres.map((l) => l.numero));
+  assert.equal(distincts.size, arrieres.length, "aucun numéro en double");
+
+  // Retrait du locataire SANS arriéré → la ligne disparaît, le
+  // locataire restant garde son numéro.
+  const sansKhadija = retirerArriereManuelle(ajoutees, "tnt-5");
+  const html2 = renderBulletin({ bulletins: [bulletinAvecArrieres(sansKhadija)] });
+  const arrieres2 = numerosArrieres(html2);
+  assert.equal(arrieres2.length, 1, "le retrait retire bien la ligne");
+  assert.equal(arrieres2[0].nom, "Aïssatou Ndiaye");
+  assert.equal(
+    arrieres2[0].numero,
+    loyers.get("Aïssatou Ndiaye"),
+    "numéro inchangé après retrait",
+  );
 });
 
 // ============================================================
